@@ -1,0 +1,1 @@
+﻿{"query":"query { market { liquidity { liquidity_per_usd { sats usd } } } }"}
