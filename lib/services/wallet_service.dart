@@ -19,8 +19,11 @@ class WalletService {
   final CoinAdapter adapter;
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
 
-  static const String _seedKey = 'wallet_seed';
   static const String _b32Alphabet = '13456789abcdefghijkmnopqrstuwxyz';
+
+  // Storage key is per-keychain, not per-coin.
+  // XNO and BAN both use 'keychain_nano'; a future ETH coin would use 'keychain_evm'.
+  String get _seedKey => 'keychain_${adapter.keychainId}';
 
   WalletService(this.adapter);
 
@@ -213,40 +216,50 @@ class WalletService {
             blockCount: 0, representative: '', frontier: '', opened: false);
       }
       return Account(
-        address: address, balance: balance, pending: pending,
-        blockCount: int.tryParse(infoData['block_count'] ?? '0') ?? 0,
-        representative: infoData['representative'] ?? '',
-        frontier: infoData['frontier'] ?? '',
+        address: address,
+        balance: balance,
+        pending: pending,
+        blockCount: int.tryParse(infoData['block_count']?.toString() ?? '0') ?? 0,
+        representative: infoData['representative']?.toString() ?? '',
+        frontier: infoData['frontier']?.toString() ?? '',
         opened: true,
       );
     } catch (e) {
-      throw Exception('Failed to get account info: $e');
+      print('getAccountInfo error: $e');
+      return Account(address: address, balance: BigInt.zero, pending: BigInt.zero,
+          blockCount: 0, representative: '', frontier: '', opened: false);
     }
   }
 
-  Future<List<NanoTransaction>> getHistory(String address, {int count = 20}) async {
+  Future<List<NanoTransaction>> getHistory(String address) async {
     try {
       final data = await _rpc({
         'action': 'account_history',
         'account': address,
-        'count': count.toString(),
+        'count': '20',
       });
-      final history = data['history'];
-      if (history == null || history is String) return [];
-      return (history as List).map((tx) => NanoTransaction(
-        hash: tx['hash'] ?? '', type: tx['type'] ?? '', account: tx['account'] ?? '',
-        amount: BigInt.tryParse(tx['amount'] ?? '0') ?? BigInt.zero,
-        localTimestamp: int.tryParse(tx['local_timestamp'] ?? '0') ?? 0,
-        confirmed: tx['confirmed'] == 'true',
+      final List history = data['history'] ?? [];
+      return history.map((tx) => NanoTransaction(
+        hash: tx['hash']?.toString() ?? '',
+        type: tx['type']?.toString() ?? '',
+        account: tx['account']?.toString() ?? '',
+        amount: BigInt.tryParse(tx['amount']?.toString() ?? '0') ?? BigInt.zero,
+        localTimestamp: int.tryParse(tx['local_timestamp']?.toString() ?? '0') ?? 0,
+        confirmed: tx['confirmed']?.toString() == 'true',
       )).toList();
-    } catch (_) { return []; }
+    } catch (e) {
+      print('getHistory error: $e');
+      return [];
+    }
   }
 
   // ─── Work generation ──────────────────────────────────────────────────────
 
-  Future<String> generateWork(String hash, {bool isReceive = true, bool isOpen = false}) async {
-    final threshold = isReceive ? adapter.receiveThreshold : adapter.sendThreshold;
-    final thresholdHex = threshold.toRadixString(16).padLeft(16, '0');
+  Future<String> generateWork(String hash, {bool isReceive = false, bool isOpen = false}) async {
+    final BigInt threshold = isReceive
+        ? adapter.receiveThreshold
+        : adapter.sendThreshold;
+    final String thresholdHex = threshold.toRadixString(16).padLeft(16, '0');
 
     print('--- WORK GENERATION ---');
     print('Action: ${isReceive ? (isOpen ? "OPEN" : "RECEIVE") : "SEND"}');

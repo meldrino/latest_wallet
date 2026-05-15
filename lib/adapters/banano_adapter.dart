@@ -10,6 +10,12 @@ class BananoAdapter extends CoinAdapter {
   String get ticker => 'BAN';
 
   @override
+  String get keychainId => 'nano';
+
+  @override
+  String get keychainLabel => 'Nano family';
+
+  @override
   String get rpcUrl => 'https://kaliumapi.appditto.com/api';
 
   @override
@@ -37,7 +43,7 @@ class BananoAdapter extends CoinAdapter {
   int get decimalPlaces => 29;
 
   @override
-  String get color => '#FBDD11'; // Banano yellow
+  String get color => '#FBDD11';
 
   @override
   Map<String, String> get rpcHeaders => {

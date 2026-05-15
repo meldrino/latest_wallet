@@ -5,9 +5,14 @@ import 'package:provider/provider.dart';
 import '../services/wallet_provider.dart';
 import '../widgets/transaction_tile.dart';
 import 'send_screen.dart';
+import 'lightning_send_screen.dart';
+import 'convert_screen.dart';
 import 'receive_screen.dart';
 import 'nft_screen.dart';
 import 'swap_screen.dart';
+import 'collectibles_screen.dart';
+import 'ban_nft_screen.dart';
+import 'ban_nft_screen.dart';
 
 class CoinScreen extends StatefulWidget {
   final String ticker;
@@ -24,15 +29,6 @@ class _CoinScreenState extends State<CoinScreen> with SingleTickerProviderStateM
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-    
-    // Auto-load NFTs if it's a coin that supports them (like Nano)
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final wallet = context.read<WalletProvider>();
-      final cs = wallet.coin(widget.ticker);
-      if (cs.adapter.nftApiBase.isNotEmpty && cs.nfts.isEmpty && !cs.nftsLoading) {
-        wallet.loadNfts(widget.ticker);
-      }
-    });
   }
 
   @override
@@ -48,7 +44,6 @@ class _CoinScreenState extends State<CoinScreen> with SingleTickerProviderStateM
         final cs = wallet.coin(widget.ticker);
         final adapter = cs.adapter;
         final color = Color(int.parse(adapter.color.replaceFirst('#', '0xFF')));
-        final hasNfts = adapter.nftApiBase.isNotEmpty;
 
         return Scaffold(
           backgroundColor: const Color(0xFF1A1A2E),
@@ -104,9 +99,9 @@ class _CoinScreenState extends State<CoinScreen> with SingleTickerProviderStateM
                           labelColor: Colors.white,
                           unselectedLabelColor: Colors.white38,
                           indicatorWeight: 3,
-                          tabs: [
-                            const Tab(text: 'History'),
-                            Tab(text: 'NFTs (${cs.nfts.length})'),
+                          tabs: const [
+                            Tab(text: 'History'),
+                            Tab(text: 'Info'),
                           ],
                         ),
                       ),
@@ -117,7 +112,7 @@ class _CoinScreenState extends State<CoinScreen> with SingleTickerProviderStateM
                   controller: _tabController,
                   children: [
                     _TransactionList(wallet: wallet, ticker: widget.ticker),
-                    _NftPlaceholder(hasNfts: hasNfts, ticker: widget.ticker),
+                    _CoinInfo(ticker: widget.ticker),
                   ],
                 ),
               ),
@@ -209,6 +204,10 @@ class _ActionButtons extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // TSATS has no collectibles button — only 3 buttons
+    final bool isTsats = ticker == 'TSATS';
+    final bool isSats = ticker == 'SATS';
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       child: Row(
@@ -217,13 +216,19 @@ class _ActionButtons extends StatelessWidget {
             icon: Icons.send_rounded,
             label: 'Send',
             color: color,
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SendScreen(ticker: ticker))),
+            onTap: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => (ticker == 'SATS' || ticker == 'TSATS')
+                  ? LightningSendScreen(ticker: ticker)
+                  : SendScreen(ticker: ticker),
+            )),
           ),
           _CircleAction(
             icon: Icons.account_balance_wallet_rounded,
             label: 'Receive',
             color: color,
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReceiveScreen(ticker: ticker))),
+            onTap: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => ReceiveScreen(ticker: ticker),
+            )),
           ),
           _CircleAction(
             icon: Icons.swap_horiz_rounded,
@@ -231,14 +236,39 @@ class _ActionButtons extends StatelessWidget {
             color: color,
             onTap: (ticker == 'XNO' || ticker == 'BAN')
                 ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => SwapScreen(fromTicker: ticker)))
-                : () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Swap not available for this coin'))),
+                : (ticker == 'SATS' || ticker == 'TSATS')
+                    ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => ConvertScreen(ticker: ticker)))
+                    : () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Swap not available for this coin'))),
           ),
-          _CircleAction(
-            icon: Icons.grid_view_rounded,
-            label: 'NFTs',
-            color: color,
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const NftScreen())),
-          ),
+          // 4th button: varies by coin
+          if (isSats)
+            _CircleAction(
+              icon: Icons.auto_awesome,
+              label: 'Collectibles',
+              color: color,
+              onTap: () => Navigator.push(context, MaterialPageRoute(
+                builder: (_) => const CollectiblesScreen(),
+              )),
+            )
+          else if (ticker == 'XNO')
+            _CircleAction(
+              icon: Icons.grid_view_rounded,
+              label: 'NFTs',
+              color: color,
+              onTap: () => Navigator.push(context, MaterialPageRoute(
+                builder: (_) => NftScreen(ticker: ticker),
+              )),
+            )
+          else if (ticker == 'BAN')
+            _CircleAction(
+              icon: Icons.grid_view_rounded,
+              label: 'NFTs',
+              color: color,
+              onTap: () => Navigator.push(context, MaterialPageRoute(
+                builder: (_) => const BanNftScreen(),
+              )),
+            )
+          // TSATS: no 4th button — leave the row with 3 items
         ],
       ),
     );
@@ -278,25 +308,15 @@ class _CircleAction extends StatelessWidget {
   }
 }
 
-class _NftPlaceholder extends StatelessWidget {
-  final bool hasNfts;
+class _CoinInfo extends StatelessWidget {
   final String ticker;
-  const _NftPlaceholder({required this.hasNfts, required this.ticker});
+  const _CoinInfo({required this.ticker});
 
   @override
   Widget build(BuildContext context) {
-    if (!hasNfts) {
-      return const Center(child: Text('NFTs not supported for this coin', style: TextStyle(color: Colors.white38)));
-    }
     return const Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.grid_view_rounded, size: 64, color: Colors.white10),
-          SizedBox(height: 16),
-          Text('Your NaNFT collection', style: TextStyle(color: Colors.white38)),
-        ],
-      ),
+      child: Text('Coin info coming soon',
+          style: TextStyle(color: Colors.white38)),
     );
   }
 }
@@ -311,7 +331,7 @@ class _TransactionList extends StatelessWidget {
     final cs = wallet.coin(ticker);
     if (wallet.isRefreshing && cs.transactions.isEmpty) return const Center(child: CircularProgressIndicator(color: Color(0xFF4A90E2)));
     if (cs.transactions.isEmpty) return const Center(child: Text('No transactions yet', style: TextStyle(color: Colors.white38)));
-    
+
     return ListView.builder(
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount: cs.transactions.length,

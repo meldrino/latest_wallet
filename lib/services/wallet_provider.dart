@@ -7,13 +7,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../adapters/nano_adapter.dart';
 import '../adapters/banano_adapter.dart';
 import '../adapters/lightning_adapter.dart';
+import '../adapters/vrsc_adapter.dart';
 import '../adapters/coin_adapter.dart';
 import '../models/account.dart';
 import '../models/nft.dart';
 import '../models/transaction.dart';
 import 'wallet_service.dart';
+import 'vrsc_service.dart';
 import 'nft_service.dart';
 import 'lightning_service.dart';
+import 'lnd_auth_service.dart';
 import 'bitcoin_service.dart';
 
 enum WalletState { loading, noWallet, ready, error }
@@ -52,13 +55,18 @@ class WalletProvider extends ChangeNotifier {
   static const String _manualOrderKey = 'coin_manual_order';
   static const String _lastUsedKey = 'coin_last_used';
   static const String _nanswapArtUsernameKey = 'nanswap_art_username';
+  static const String _nanswapArtEmailKey = 'nanswap_art_email';
+  static const String _nanswapArtLoginTypeKey = 'nanswap_art_login_type';
   static const String _currencyKey = 'fiat_currency';
+  static const String _activeCoinsKey = 'active_coins';
 
   WalletState state = WalletState.loading;
   String? errorMessage;
   bool isRefreshing = false;
   String? receiveStatus;
   String? lightningStatus;
+  bool invoicePaid = false;
+  bool lndAuthenticated = false;
 
   CoinSortOrder sortOrder = CoinSortOrder.byValue;
   String currentCurrency = 'USD';
@@ -71,41 +79,41 @@ class WalletProvider extends ChangeNotifier {
 
   String get currentCurrencySymbol => _currencySymbols[currentCurrency] ?? '\$';
 
-  /// Nanswap Art profile username (e.g. nans-svy). Required for reliable NaNFT API results.
   String? nanswapArtUsername;
+  String? nanswapArtEmail;
+  String? nanswapArtLoginType;
 
-  late final Map<String, CoinState> _coins;
-  final LightningService _lightningService = LightningService();
-  List<String> _manualOrder = ['XNO', 'BAN', 'SATS'];
+  /// All coins currently active in the wallet, keyed by ticker.
+  final Map<String, CoinState> _coins = {};
+
+  /// The full catalogue of supported adapters — core coins always present.
+  /// When adding EVM or other coins in future, add their adapters here.
+  static List<CoinAdapter> get allSupportedAdapters => [
+    NanoAdapter(),
+    BananoAdapter(),
+    LightningAdapter(),
+    VrscAdapter(),
+  ];
+
+  final LightningService _satsService = LightningService.mainnet();
+
+  List<String> _manualOrder = [];
   final Map<String, double> _prices = {};
 
-  // --- Invoice polling state ---
   Timer? _invoicePoller;
-  String? _pendingInvoiceRHash; // hex string from addinvoice response
+  String? _pendingInvoiceRHash;
+  String? _pollingTicker;
 
-  /// The r_hash of the invoice currently being waited on (hex).
   String? get pendingInvoiceRHash => _pendingInvoiceRHash;
-
-  /// True when we are actively polling for an invoice payment.
   bool get isPollingInvoice => _invoicePoller != null;
 
   WalletProvider() {
-    _coins = {
-      'XNO': CoinState(
-        adapter: NanoAdapter(),
-        service: WalletService(NanoAdapter()),
-      ),
-      'BAN': CoinState(
-        adapter: BananoAdapter(),
-        service: WalletService(BananoAdapter()),
-      ),
-      'SATS': CoinState(
-        adapter: LightningAdapter(),
-        service: null,
-      ),
-    };
     _init();
   }
+
+  // ---------------------------------------------------------------------------
+  // Ordered coin list for UI
+  // ---------------------------------------------------------------------------
 
   List<CoinState> get orderedCoins {
     final list = _coins.values.toList();
@@ -125,35 +133,47 @@ class WalletProvider extends ChangeNotifier {
         list.sort((a, b) {
           final ai = _manualOrder.indexOf(a.adapter.ticker);
           final bi = _manualOrder.indexOf(b.adapter.ticker);
-          return ai.compareTo(bi);
+          final ai2 = ai == -1 ? 999 : ai;
+          final bi2 = bi == -1 ? 999 : bi;
+          return ai2.compareTo(bi2);
         });
     }
     return list;
   }
 
+  CoinState? coinOrNull(String ticker) => _coins[ticker];
   CoinState coin(String ticker) => _coins[ticker]!;
-  LightningService get lightningService => _lightningService;
-  bool get lightningRunning => _lightningService.isRunning;
+
+  LightningService get lightningService => _satsService;
+  bool get lightningRunning => _satsService.isRunning;
+
+  /// Returns the Lightning service for the given ticker.
+  /// Only SATS is supported — TSATS has been removed.
+  LightningService lightningServiceFor(String ticker) => _satsService;
+
+  // ---------------------------------------------------------------------------
+  // Init
+  // ---------------------------------------------------------------------------
 
   Future<void> _init() async {
     state = WalletState.loading;
     notifyListeners();
 
     await _loadPreferences();
+    await _buildActiveCoins();
 
-    bool anyHasSeed = false;
-    for (final cs in _coins.values) {
-      if (cs.service != null && await cs.service!.hasSeed()) {
-        anyHasSeed = true;
-        break;
-      }
-    }
-
-    if (!anyHasSeed) {
+    if (_coins.isEmpty) {
       state = WalletState.noWallet;
       notifyListeners();
       return;
     }
+
+    final authenticated = await LndAuthService.authenticate();
+    lndAuthenticated = authenticated;
+    if (!authenticated) {
+      debugPrint('LND auth failed or skipped — Lightning will show zero');
+    }
+    notifyListeners();
 
     await _loadAllWallets();
     await _fetchPrices();
@@ -161,32 +181,260 @@ class WalletProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Loads the Lightning wallet balance from LND REST API.
-  /// The on-chain Taproot address is still derived for display purposes
-  /// but the balance shown is the LND Lightning channel balance.
+  /// Build _coins from whichever adapters have a seed in secure storage.
+  Future<void> _buildActiveCoins() async {
+    _coins.clear();
+    final seenKeychains = <String>{};
+
+    for (final adapter in allSupportedAdapters) {
+      if (adapter is LightningAdapter) {
+        // Lightning doesn't use a seed — it's always active if user has added it.
+        final activeTickers = await _loadActiveTickers();
+        if (activeTickers.contains('SATS')) {
+          _coins['SATS'] = CoinState(adapter: adapter, service: null);
+        }
+        continue;
+      }
+
+      if (adapter is VrscAdapter) {
+        final vrscSvc = VrscService();
+        if (await vrscSvc.hasSeed() && await _isCoinActive('VRSC')) {
+          _coins['VRSC'] = CoinState(adapter: adapter, service: null);
+        }
+        continue;
+      }
+
+      // For seed-based coins: check if their keychain has a seed.
+      // Multiple coins sharing the same keychainId only need one check.
+      final svc = WalletService(adapter);
+      if (seenKeychains.contains(adapter.keychainId)) {
+        // Keychain already confirmed — just add the coin.
+        if (await _isCoinActive(adapter.ticker)) {
+          _coins[adapter.ticker] = CoinState(adapter: adapter, service: svc);
+        }
+        continue;
+      }
+
+      if (await svc.hasSeed()) {
+        seenKeychains.add(adapter.keychainId);
+        if (await _isCoinActive(adapter.ticker)) {
+          _coins[adapter.ticker] = CoinState(adapter: adapter, service: svc);
+        }
+      }
+    }
+  }
+
+  Future<Set<String>> _loadActiveTickers() async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList(_activeCoinsKey);
+    if (list == null) {
+      // First run with new system — default to XNO and BAN if their keychain exists.
+      // SATS requires explicit opt-in since it needs LND.
+      return {'XNO', 'BAN', 'SATS'};
+    }
+    return list.toSet();
+  }
+
+  Future<bool> _isCoinActive(String ticker) async {
+    final active = await _loadActiveTickers();
+    return active.contains(ticker);
+  }
+
+  Future<void> _saveActiveTickers() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_activeCoinsKey, _coins.keys.toList());
+  }
+
+  // ---------------------------------------------------------------------------
+  // Add / remove coins
+  // ---------------------------------------------------------------------------
+
+  /// Add a coin to the wallet. For seed-based coins, provide the seed (hex or
+  /// mnemonic). For Lightning (SATS), seed is ignored — LND manages its own keys.
+  /// Returns the generated mnemonic for VRSC when no seed was provided, so the
+  /// caller can display it to the user. Returns null for all other cases.
+  Future<String?> addCoin(CoinAdapter adapter, {String? seed}) async {
+    if (_coins.containsKey(adapter.ticker)) return null;
+
+    if (adapter is LightningAdapter) {
+      _coins[adapter.ticker] = CoinState(adapter: adapter, service: null);
+      await _saveActiveTickers();
+      await _loadBitcoinWallet();
+      await _fetchPrices();
+      notifyListeners();
+      return null;
+    }
+
+    if (adapter is VrscAdapter) {
+      final vrscSvc = VrscService();
+      String? newMnemonic;
+      if (seed != null && seed.trim().isNotEmpty) {
+        await vrscSvc.importSeed(seed.trim());
+      } else {
+        newMnemonic = await vrscSvc.generateSeed();
+      }
+      final address = await vrscSvc.getAddress();
+      _coins['VRSC'] = CoinState(
+        adapter: adapter,
+        service: null,
+        address: address,
+      );
+      await _saveActiveTickers();
+      await _fetchPrices();
+      notifyListeners();
+      return newMnemonic;
+    }
+
+    final svc = WalletService(adapter);
+
+    if (seed != null && seed.trim().isNotEmpty) {
+      await svc.importSeed(seed);
+    } else {
+      // Check if the keychain already has a seed (shared with another coin).
+      if (!await svc.hasSeed()) {
+        await svc.generateSeed();
+      }
+    }
+
+    final address = await svc.getAddress();
+    final account = address != null ? await svc.getAccountInfo(address) : null;
+    final transactions = address != null ? await svc.getHistory(address) : <NanoTransaction>[];
+
+    _coins[adapter.ticker] = CoinState(
+      adapter: adapter,
+      service: svc,
+      address: address,
+      account: account,
+      transactions: transactions,
+    );
+
+    await _saveActiveTickers();
+    await _fetchPrices();
+    notifyListeners();
+    return null;
+  }
+
+  /// Remove a coin from the wallet.
+  /// If deleteSeed is true AND no other active coin shares the same keychain,
+  /// the keychain seed is also deleted from secure storage.
+  Future<void> removeCoin(String ticker, {bool deleteSeed = false}) async {
+    final cs = _coins[ticker];
+    if (cs == null) return;
+
+    if (deleteSeed && cs.service != null) {
+      // Only delete the keychain if no other active coin uses it.
+      final keychainId = cs.adapter.keychainId;
+      final otherUsesKeychain = _coins.values
+          .where((c) => c.adapter.ticker != ticker)
+          .any((c) => c.adapter.keychainId == keychainId);
+
+      if (!otherUsesKeychain) {
+        await cs.service!.deleteSeed();
+      }
+    }
+
+    // VRSC has no WalletService — delete via VrscService directly
+    if (deleteSeed && ticker == 'VRSC') {
+      await VrscService().deleteSeed();
+    }
+
+    _coins.remove(ticker);
+    _manualOrder.remove(ticker);
+    await _saveActiveTickers();
+    await _savePreferences();
+    notifyListeners();
+  }
+
+  /// Export the seed for a given coin's keychain.
+  /// Returns the 24-word mnemonic, or hex seed if mnemonic is unavailable.
+  Future<String?> exportSeed(String ticker) async {
+    if (ticker == 'VRSC') {
+      return await VrscService().getMnemonic();
+    }
+    final cs = _coins[ticker];
+    if (cs?.service == null) return null;
+    return await cs!.service!.getMnemonic();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Load wallets
+  // ---------------------------------------------------------------------------
+
   Future<void> _loadBitcoinWallet() async {
+    if (!_coins.containsKey('SATS')) return;
     try {
+      // Derive BTC address from the nano keychain mnemonic if available,
+      // otherwise just show blank — Lightning manages its own keys via LND.
       final mnemonic = await getMnemonic();
-      if (mnemonic == null) return;
+      if (mnemonic != null) {
+        final address = BitcoinService.deriveAddressFromMnemonic(mnemonic);
+        _coins['SATS']!.address = address;
+      }
 
-      // Derive on-chain address for display only
-      final address = BitcoinService.deriveAddressFromMnemonic(mnemonic);
-      _coins['SATS']!.address = address;
-      notifyListeners();
+      if (!lndAuthenticated) {
+        debugPrint('Skipping Lightning balance load — not authenticated');
+        return;
+      }
 
-      // Balance comes from LND Lightning channel, not on-chain
-      final sats = await _lightningService.getBalanceSats();
+      final sats = await _satsService.getBalanceSats();
       _coins['SATS']!.lightningBalanceSats = sats;
-      notifyListeners();
-
-      // Load settled invoice history for transaction list
-      final history = await _lightningService.getInvoiceHistory();
-      _coins['SATS']!.transactions = history;
+      final satsHistory = await _satsService.getInvoiceHistory();
+      _coins['SATS']!.transactions = satsHistory;
       notifyListeners();
     } catch (e) {
       debugPrint('Lightning wallet load error: $e');
     }
   }
+
+  Future<void> _loadAllWallets() async {
+    for (final entry in _coins.entries) {
+      final cs = entry.value;
+
+      // VRSC uses VrscService directly (no WalletService)
+      if (entry.key == 'VRSC') {
+        try {
+          final vrscSvc = VrscService();
+          final address = await vrscSvc.getAddress();
+          cs.address = address;
+          if (address != null) {
+            cs.account = Account(
+              address: address,
+              balance: await vrscSvc.getBalance(address),
+              pending: await vrscSvc.getPendingBalance(address),
+              blockCount: 0,
+              representative: '',
+              frontier: '',
+              opened: true,
+            );
+            cs.transactions = await vrscSvc.getHistory(address);
+          }
+        } catch (e) {
+          debugPrint('Error loading VRSC wallet: $e');
+        }
+        continue;
+      }
+
+      if (cs.service == null) continue;
+      try {
+        if (await cs.service!.hasSeed()) {
+          final address = await cs.service!.getAddress();
+          cs.address = address;
+          if (address != null) {
+            cs.account = await cs.service!.getAccountInfo(address);
+            cs.transactions = await cs.service!.getHistory(address);
+          }
+        }
+      } catch (e) {
+        debugPrint('Error loading wallet for ${entry.key}: $e');
+      }
+    }
+    await _loadBitcoinWallet();
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Preferences
+  // ---------------------------------------------------------------------------
 
   Future<void> _loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
@@ -205,12 +453,14 @@ class WalletProvider extends ChangeNotifier {
       final map = Map<String, dynamic>.from(jsonDecode(lastUsedRaw));
       for (final entry in map.entries) {
         if (_coins.containsKey(entry.key)) {
-          _coins[entry.key]!.lastUsed = DateTime.parse(entry.value);
+          _coins[entry.key]!.lastUsed = DateTime.parse(entry.value as String);
         }
       }
     }
 
     nanswapArtUsername = prefs.getString(_nanswapArtUsernameKey);
+    nanswapArtEmail = prefs.getString(_nanswapArtEmailKey);
+    nanswapArtLoginType = prefs.getString(_nanswapArtLoginTypeKey);
     currentCurrency = prefs.getString(_currencyKey) ?? 'USD';
   }
 
@@ -229,6 +479,7 @@ class WalletProvider extends ChangeNotifier {
   }
 
   Future<void> _saveLastUsed(String ticker) async {
+    if (!_coins.containsKey(ticker)) return;
     _coins[ticker]!.lastUsed = DateTime.now();
     final prefs = await SharedPreferences.getInstance();
     final map = <String, String>{};
@@ -240,39 +491,17 @@ class WalletProvider extends ChangeNotifier {
     await prefs.setString(_lastUsedKey, jsonEncode(map));
   }
 
-  Future<void> _loadAllWallets() async {
-    // Load XNO and BAN
-    for (final entry in _coins.entries) {
-      final cs = entry.value;
-      if (cs.service == null) continue;
-      try {
-        if (await cs.service!.hasSeed()) {
-          final address = await cs.service!.getAddress();
-          cs.address = address;
-          if (address != null) {
-            cs.account = await cs.service!.getAccountInfo(address);
-            cs.transactions = await cs.service!.getHistory(address);
-          }
-        }
-      } catch (e) {
-        debugPrint('Error loading wallet for ${entry.key}: $e');
-      }
-    }
-
-    // Load Bitcoin (on-chain) separately
-    await _loadBitcoinWallet();
-
-    notifyListeners();
-  }
+  // ---------------------------------------------------------------------------
+  // Prices
+  // ---------------------------------------------------------------------------
 
   Future<void> _fetchPrices() async {
     try {
       debugPrint('Fetching prices in $currentCurrency...');
 
-      // Try CoinMarketCap first
       try {
         final response = await http.get(
-          Uri.parse('https://pro-api.coinmarketcap.com/v1/cryptocurrency/quotes/latest?id=1567,4704,1&convert=$currentCurrency'),
+          Uri.parse('https://pro-api.coinmarketcap.com/v1/cryptocurrency/quotes/latest?id=1567,4704,1,5765&convert=$currentCurrency'),
           headers: {'X-CMC_PRO_API_KEY': _cmcApiKey},
         ).timeout(const Duration(seconds: 5));
 
@@ -281,13 +510,13 @@ class WalletProvider extends ChangeNotifier {
           _prices['XNO'] = data['data']['1567']['quote'][currentCurrency]['price']?.toDouble() ?? 0.0;
           _prices['BAN'] = data['data']['4704']['quote'][currentCurrency]['price']?.toDouble() ?? 0.0;
           _prices['BTC'] = data['data']['1']['quote'][currentCurrency]['price']?.toDouble() ?? 0.0;
+          _prices['VRSC'] = data['data']['5765']?['quote'][currentCurrency]['price']?.toDouble() ?? 0.0;
           debugPrint('Prices from CMC ($currentCurrency): $_prices');
         }
       } catch (e) {
         debugPrint('CMC failed, trying fallback: $e');
       }
 
-      // Fallback for Nano/Banano if CMC failed
       if (_prices['XNO'] == null || _prices['XNO'] == 0.0) {
         final nanswapResp = await http.get(Uri.parse('https://api.nanswap.com/v1/prices'));
         if (nanswapResp.statusCode == 200) {
@@ -297,8 +526,8 @@ class WalletProvider extends ChangeNotifier {
         }
       }
 
-      // Update fiat values for XNO and BAN
-      for (final ticker in ['XNO', 'BAN']) {
+      for (final ticker in ['XNO', 'BAN', 'VRSC']) {
+        if (!_coins.containsKey(ticker)) continue;
         final cs = _coins[ticker]!;
         final price = _prices[ticker] ?? 0.0;
         final balanceRaw = cs.account?.balance ?? BigInt.zero;
@@ -307,16 +536,21 @@ class WalletProvider extends ChangeNotifier {
         cs.fiatValue = balanceDouble * price;
       }
 
-      // Update SATS fiat value
-      final btcPrice = _prices['BTC'] ?? 0.0;
-      final sats = _coins['SATS']!.lightningBalanceSats;
-      _coins['SATS']!.fiatValue = (sats / 100000000.0) * btcPrice;
+      if (_coins.containsKey('SATS')) {
+        final btcPrice = _prices['BTC'] ?? 0.0;
+        final sats = _coins['SATS']!.lightningBalanceSats;
+        _coins['SATS']!.fiatValue = (sats / 100000000.0) * btcPrice;
+      }
 
       notifyListeners();
     } catch (e) {
       debugPrint('General price fetch error: $e');
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // Refresh
+  // ---------------------------------------------------------------------------
 
   Future<void> refresh({String? ticker}) async {
     isRefreshing = true;
@@ -325,27 +559,53 @@ class WalletProvider extends ChangeNotifier {
 
     try {
       if (ticker == 'SATS') {
-        // Refresh Lightning channel balance from LND
-        final sats = await _lightningService.getBalanceSats();
-        _coins['SATS']!.lightningBalanceSats = sats;
-        // Refresh invoice history
-        final history = await _lightningService.getInvoiceHistory();
-        _coins['SATS']!.transactions = history;
-        await _fetchPrices();
+        if (!lndAuthenticated) {
+          debugPrint('SATS refresh skipped — not authenticated');
+        } else {
+          try {
+            final bal = await _satsService.getBalanceSats();
+            _coins['SATS']!.lightningBalanceSats = bal;
+            final history = await _satsService.getInvoiceHistory();
+            _coins['SATS']!.transactions = history;
+          } catch (e) {
+            debugPrint('SATS refresh error: $e');
+          }
+          await _fetchPrices();
+        }
       } else {
         final coinsToRefresh = ticker != null
-            ? [_coins[ticker]!]
+            ? [_coins[ticker]].whereType<CoinState>().toList()
             : _coins.values.where((cs) => cs.service != null).toList();
 
         for (final cs in coinsToRefresh) {
           if (cs.address == null) continue;
+
+          // VRSC uses VrscService directly
+          if (cs.adapter is VrscAdapter) {
+            try {
+              final vrscSvc = VrscService();
+              cs.account = Account(
+                address: cs.address!,
+                balance: await vrscSvc.getBalance(cs.address!),
+                pending: await vrscSvc.getPendingBalance(cs.address!),
+                blockCount: 0,
+                representative: '',
+                frontier: '',
+                opened: true,
+              );
+              cs.transactions = await vrscSvc.getHistory(cs.address!);
+              notifyListeners();
+            } catch (e) {
+              debugPrint('VRSC refresh error: $e');
+            }
+            continue;
+          }
 
           try {
             cs.account = await cs.service!.getAccountInfo(cs.address!);
             cs.transactions = await cs.service!.getHistory(cs.address!);
 
             final BigInt pendingRaw = cs.account?.pending ?? BigInt.zero;
-
             notifyListeners();
 
             if (pendingRaw > BigInt.zero) {
@@ -367,12 +627,8 @@ class WalletProvider extends ChangeNotifier {
           }
         }
 
-        // If refreshing all coins, also refresh Lightning balance from LND
         if (ticker == null) {
-          final sats = await _lightningService.getBalanceSats();
-          _coins['SATS']!.lightningBalanceSats = sats;
-          final history = await _lightningService.getInvoiceHistory();
-          _coins['SATS']!.transactions = history;
+          await _loadBitcoinWallet();
         }
 
         await _fetchPrices();
@@ -391,49 +647,58 @@ class WalletProvider extends ChangeNotifier {
   // Invoice polling
   // ---------------------------------------------------------------------------
 
-  /// Start polling LND every 5 seconds to detect when [rHashHex] is paid.
-  /// Automatically stops and refreshes the SATS balance when SETTLED.
-  /// Call [cancelInvoicePolling] if the user navigates away before payment.
-  void startInvoicePolling(String rHashHex) {
-    cancelInvoicePolling(); // cancel any existing poller first
+  void startInvoicePolling(String rHashHex, {String ticker = 'SATS'}) {
+    cancelInvoicePolling();
     _pendingInvoiceRHash = rHashHex;
+    _pollingTicker = ticker;
+    invoicePaid = false;
     lightningStatus = 'Waiting for payment...';
     notifyListeners();
 
     _invoicePoller = Timer.periodic(const Duration(seconds: 5), (_) async {
       try {
-        final paid = await _lightningService.isInvoicePaid(rHashHex);
+        final paid = await _satsService.isInvoicePaid(rHashHex);
         if (paid) {
-          cancelInvoicePolling();
+          _invoicePoller?.cancel();
+          _invoicePoller = null;
+          _pendingInvoiceRHash = null;
+          _pollingTicker = null;
+
+          invoicePaid = true;
           lightningStatus = 'Payment received!';
           notifyListeners();
 
-          // Refresh balance and history so UI updates immediately
-          final sats = await _lightningService.getBalanceSats();
-          _coins['SATS']!.lightningBalanceSats = sats;
-          final history = await _lightningService.getInvoiceHistory();
-          _coins['SATS']!.transactions = history;
-          await _fetchPrices();
+          try {
+            final bal = await _satsService.getBalanceSats();
+            _coins['SATS']!.lightningBalanceSats = bal;
+            final history = await _satsService.getInvoiceHistory();
+            _coins['SATS']!.transactions = history;
+            await _fetchPrices();
+            notifyListeners();
+          } catch (e) {
+            debugPrint('Post-payment balance refresh error: $e');
+          }
 
-          // Clear the success message after 4 seconds
           await Future.delayed(const Duration(seconds: 4));
           lightningStatus = null;
           notifyListeners();
         }
       } catch (e) {
         debugPrint('Invoice poll error: $e');
-        // Don't cancel on transient errors — keep polling
       }
     });
   }
 
-  /// Stop polling. Call this when the receive screen is closed or disposed.
   void cancelInvoicePolling() {
     _invoicePoller?.cancel();
     _invoicePoller = null;
     _pendingInvoiceRHash = null;
+    _pollingTicker = null;
+    invoicePaid = false;
   }
 
+  // ---------------------------------------------------------------------------
+  // NFTs
   // ---------------------------------------------------------------------------
 
   Future<void> loadNfts(String ticker) async {
@@ -459,22 +724,75 @@ class WalletProvider extends ChangeNotifier {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Nanswap Art profile
+  // ---------------------------------------------------------------------------
+
   Future<void> setNanswapArtUsername(String? value) async {
+    await setNanswapArtAccount(value, nanswapArtLoginType, nanswapArtEmail);
+  }
+
+  Future<void> setNanswapArtAccount(String? username, String? loginType, String? email) async {
     final prefs = await SharedPreferences.getInstance();
-    if (value == null || value.trim().isEmpty) {
+    if (username == null || username.trim().isEmpty) {
       await prefs.remove(_nanswapArtUsernameKey);
+      await prefs.remove(_nanswapArtEmailKey);
+      await prefs.remove(_nanswapArtLoginTypeKey);
       nanswapArtUsername = null;
+      nanswapArtEmail = null;
+      nanswapArtLoginType = null;
     } else {
-      final t = value.trim();
-      await prefs.setString(_nanswapArtUsernameKey, t);
-      nanswapArtUsername = t;
+      await prefs.setString(_nanswapArtUsernameKey, username.trim());
+      nanswapArtUsername = username.trim();
+      if (email != null && email.trim().isNotEmpty) {
+        await prefs.setString(_nanswapArtEmailKey, email.trim());
+        nanswapArtEmail = email.trim();
+      }
+      if (loginType != null) {
+        await prefs.setString(_nanswapArtLoginTypeKey, loginType);
+        nanswapArtLoginType = loginType;
+      }
     }
     notifyListeners();
   }
 
+  // ---------------------------------------------------------------------------
+  // Seed management (simplified — keychain model handles sharing automatically)
+  // ---------------------------------------------------------------------------
+
+  /// Returns the mnemonic for the nano keychain (used by XNO and BAN).
   Future<String?> getMnemonic() async {
-    return _coins['XNO']!.service!.getMnemonic();
+    final cs = _coins['XNO'] ?? _coins['BAN'];
+    return await cs?.service?.getMnemonic();
   }
+
+  Future<String> generateNewSeed() async {
+    // Generate for the nano keychain — XNO and BAN share it automatically
+    // via the same keychainId, so only one generateSeed call is needed.
+    final xnoSvc = WalletService(NanoAdapter());
+    final mnemonic = await xnoSvc.generateSeed();
+    await _buildActiveCoins();
+    await _loadAllWallets();
+    await _fetchPrices();
+    state = WalletState.ready;
+    notifyListeners();
+    return mnemonic;
+  }
+
+  Future<void> importSeed(String input) async {
+    // Import to the nano keychain — covers XNO and BAN automatically.
+    final xnoSvc = WalletService(NanoAdapter());
+    await xnoSvc.importSeed(input);
+    await _buildActiveCoins();
+    await _loadAllWallets();
+    await _fetchPrices();
+    state = WalletState.ready;
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Send
+  // ---------------------------------------------------------------------------
 
   Future<String> send({
     required String ticker,
@@ -482,7 +800,15 @@ class WalletProvider extends ChangeNotifier {
     required double amount,
   }) async {
     if (ticker == 'SATS') {
-      throw Exception('On-chain Bitcoin sending not yet implemented.');
+      final String preimage;
+      if (toAddress.toLowerCase().startsWith('lnbc')) {
+        preimage = await _satsService.sendPayment(toAddress);
+      } else {
+        if (amount <= 0) throw Exception('Enter an amount to keysend');
+        preimage = await _satsService.keysend(toAddress, amount.toInt());
+      }
+      await refreshBalance('SATS');
+      return preimage;
     }
 
     final cs = _coins[ticker];
@@ -499,30 +825,9 @@ class WalletProvider extends ChangeNotifier {
     return hash;
   }
 
-  Future<String> generateNewSeed() async {
-    final mnemonic = await _coins['XNO']!.service!.generateSeed();
-    final seed = await _coins['XNO']!.service!.getSeed();
-    if (seed != null) {
-      await _coins['BAN']!.service!.importSeed(seed);
-    }
-    await _loadAllWallets();
-    await _fetchPrices();
-    state = WalletState.ready;
-    notifyListeners();
-    return mnemonic;
-  }
-
-  Future<void> importSeed(String input) async {
-    await _coins['XNO']!.service!.importSeed(input);
-    final seed = await _coins['XNO']!.service!.getSeed();
-    if (seed != null) {
-      await _coins['BAN']!.service!.importSeed(seed);
-    }
-    await _loadAllWallets();
-    await _fetchPrices();
-    state = WalletState.ready;
-    notifyListeners();
-  }
+  // ---------------------------------------------------------------------------
+  // Balance / format helpers
+  // ---------------------------------------------------------------------------
 
   Future<void> deleteWallet() async {
     cancelInvoicePolling();
@@ -535,6 +840,9 @@ class WalletProvider extends ChangeNotifier {
       cs.fiatValue = 0.0;
       cs.lightningBalanceSats = 0;
     }
+    _coins.clear();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_activeCoinsKey);
     state = WalletState.noWallet;
     notifyListeners();
   }
@@ -553,21 +861,40 @@ class WalletProvider extends ChangeNotifier {
 
   String formatBalance(String ticker, BigInt? raw) {
     if (ticker == 'SATS') {
-      final sats = _coins['SATS']!.lightningBalanceSats;
+      final sats = _coins[ticker]?.lightningBalanceSats ?? 0;
       return sats.toString();
     }
 
     final cs = _coins[ticker];
-    if (cs == null || cs.account == null) return '0.000000';
+    if (cs == null || cs.account == null) return '0.00';
 
     final balance = cs.account!.balance;
-    if (balance == BigInt.zero) return '0.000000';
+    if (balance == BigInt.zero) return '0.00';
     return cs.adapter.formatBalance(balance);
   }
 
-  String formatLightningSats() {
-    final sats = _coins['SATS']!.lightningBalanceSats;
+  String formatLightningSats({String ticker = 'SATS'}) {
+    final sats = _coins[ticker]?.lightningBalanceSats ?? 0;
     return sats == 1 ? '1 sat' : '$sats sats';
+  }
+
+  int lightningSatsFor(String ticker) {
+    return _coins[ticker]?.lightningBalanceSats ?? 0;
+  }
+
+  Future<void> refreshBalance(String ticker) async {
+    if (ticker != 'SATS') return;
+    if (!lndAuthenticated) return;
+    try {
+      final bal = await _satsService.getBalanceSats();
+      _coins['SATS']!.lightningBalanceSats = bal;
+      final history = await _satsService.getInvoiceHistory();
+      _coins['SATS']!.transactions = history;
+      await _fetchPrices();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('refreshBalance error for $ticker: $e');
+    }
   }
 
   double? getPrice(String ticker) => _prices[ticker];

@@ -60,7 +60,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                 final result = await Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => const LightningReceiveScreen(),
+                    builder: (_) => const LightningReceiveScreen(ticker: 'SATS'),
                   ),
                 );
                 if (result == true && mounted) {

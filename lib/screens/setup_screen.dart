@@ -61,7 +61,6 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<void> _proceedWithGeneratedSeed() async {
     setState(() => _isLoading = true);
     try {
-      // Seed is already stored - just load the wallet
       await context.read<WalletProvider>().importSeed(_generatedMnemonic!);
     } catch (e) {
       setState(() => _isLoading = false);
@@ -84,18 +83,19 @@ class _SetupScreenState extends State<SetupScreen> {
 
     return Scaffold(
       backgroundColor: const Color(0xFF1A1A2E),
+      resizeToAvoidBottomInset: true,
       body: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const SizedBox(height: 60),
               const Icon(Icons.account_balance_wallet_outlined,
-                  size: 80, color: Color(0xFF4A90E2)),
+                  size: 80, color: Color(0xFF00BFA5)),
               const SizedBox(height: 16),
               const Text(
-                'NanoWallet',
+                'Meldrino Wallet',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: Colors.white,
@@ -104,9 +104,9 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
               ),
               const Text(
-                'Nano · XNO',
+                'XNO · BAN · SATS',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Color(0xFF4A90E2), fontSize: 16),
+                style: TextStyle(color: Color(0xFF00BFA5), fontSize: 16),
               ),
               const SizedBox(height: 60),
 
@@ -114,7 +114,7 @@ class _SetupScreenState extends State<SetupScreen> {
               ElevatedButton(
                 onPressed: _isLoading ? null : _generateWallet,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF4A90E2),
+                  backgroundColor: const Color(0xFF00BFA5),
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(vertical: 16),
                   shape: RoundedRectangleBorder(
@@ -142,7 +142,7 @@ class _SetupScreenState extends State<SetupScreen> {
               ]),
               const SizedBox(height: 16),
 
-              // Import - accepts 24-word mnemonic or hex seed
+              // Import
               TextField(
                 controller: _seedController,
                 style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -163,8 +163,8 @@ class _SetupScreenState extends State<SetupScreen> {
               OutlinedButton(
                 onPressed: _isLoading ? null : _importWallet,
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF4A90E2),
-                  side: const BorderSide(color: Color(0xFF4A90E2)),
+                  foregroundColor: const Color(0xFF00BFA5),
+                  side: const BorderSide(color: Color(0xFF00BFA5)),
                   padding: const EdgeInsets.symmetric(vertical: 16),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12)),
@@ -172,6 +172,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 child: const Text('Import Existing Wallet',
                     style: TextStyle(fontSize: 16)),
               ),
+              const SizedBox(height: 24),
             ],
           ),
         ),
@@ -203,7 +204,7 @@ class _SeedBackupScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Icon(Icons.key_rounded, color: Color(0xFF4A90E2), size: 48),
+            const Icon(Icons.key_rounded, color: Color(0xFF00BFA5), size: 48),
             const SizedBox(height: 16),
             const Text(
               'Your wallet has been created. Write down these 24 words in order — they are the only way to recover your wallet.',
@@ -216,7 +217,7 @@ class _SeedBackupScreen extends StatelessWidget {
               decoration: BoxDecoration(
                 color: const Color(0xFF16213E),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF4A90E2), width: 1),
+                border: Border.all(color: const Color(0xFF00BFA5), width: 1),
               ),
               child: Wrap(
                 spacing: 8,
@@ -229,7 +230,7 @@ class _SeedBackupScreen extends StatelessWidget {
                       color: const Color(0xFF1A1A2E),
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(
-                          color: const Color(0xFF4A90E2).withValues(alpha: 0.4)),
+                          color: const Color(0xFF00BFA5).withValues(alpha: 0.4)),
                     ),
                     child: Text(
                       '${e.key + 1}. ${e.value}',
@@ -253,13 +254,13 @@ class _SeedBackupScreen extends StatelessWidget {
               icon: const Icon(Icons.copy, size: 16),
               label: const Text('Copy'),
               style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF4A90E2)),
+                  foregroundColor: const Color(0xFF00BFA5)),
             ),
             const Spacer(),
             ElevatedButton(
               onPressed: onProceed,
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF4A90E2),
+                backgroundColor: const Color(0xFF00BFA5),
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 shape: RoundedRectangleBorder(

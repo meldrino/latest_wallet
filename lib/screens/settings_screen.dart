@@ -1,10 +1,11 @@
 // lib/screens/settings_screen.dart
 import 'package:flutter/material.dart';
+import '../widgets/nanswap_username_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../services/wallet_provider.dart';
 import '../services/bitcoin_service.dart';
-import '../widgets/nanswap_username_sheet.dart';
+import 'manage_coins_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -25,6 +26,15 @@ class SettingsScreen extends StatelessWidget {
             padding: const EdgeInsets.all(16),
             children: [
               _SectionHeader('Wallet'),
+              _SettingsTile(
+                icon: Icons.toll_rounded,
+                label: 'Manage Coins',
+                subtitle: 'Add, remove or export seeds',
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ManageCoinsScreen()),
+                ),
+              ),
               _SettingsTile(
                 icon: Icons.key_rounded,
                 label: 'View / Backup Seed Phrase',
@@ -126,8 +136,7 @@ class SettingsScreen extends StatelessWidget {
     return BitcoinService.deriveAddressFromMnemonic(mnemonic);
   }
 
-  void _showBitcoinAddress(
-      BuildContext context, WalletProvider wallet) async {
+  void _showBitcoinAddress(BuildContext context, WalletProvider wallet) async {
     final address = await _getBitcoinAddress(wallet);
     if (!context.mounted) return;
     if (address == null) {
@@ -152,10 +161,7 @@ class SettingsScreen extends StatelessWidget {
           children: [
             const Text(
               'Your Bitcoin Address',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold),
+              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             const Text(
@@ -168,16 +174,11 @@ class SettingsScreen extends StatelessWidget {
               decoration: BoxDecoration(
                 color: const Color(0xFF1A1A2E),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                    color: Colors.orange.withValues(alpha: 0.5), width: 1),
+                border: Border.all(color: Colors.orange.withValues(alpha: 0.5), width: 1),
               ),
               child: SelectableText(
                 address,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontFamily: 'monospace',
-                  fontSize: 13,
-                ),
+                style: const TextStyle(color: Colors.white, fontFamily: 'monospace', fontSize: 13),
                 textAlign: TextAlign.center,
               ),
             ),
@@ -186,8 +187,7 @@ class SettingsScreen extends StatelessWidget {
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: address));
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                      content: Text('Bitcoin address copied')),
+                  const SnackBar(content: Text('Bitcoin address copied')),
                 );
               },
               icon: const Icon(Icons.copy),
@@ -196,8 +196,7 @@ class SettingsScreen extends StatelessWidget {
                 backgroundColor: Colors.orange,
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
             ),
             const SizedBox(height: 24),
@@ -216,8 +215,6 @@ class SettingsScreen extends StatelessWidget {
       );
       return;
     }
-
-    // Show loading sheet
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF16213E),
@@ -231,16 +228,65 @@ class SettingsScreen extends StatelessWidget {
   }
 
   void _showMnemonic(BuildContext context, WalletProvider wallet) async {
-    final mnemonic = await wallet.getMnemonic();
-    if (!context.mounted) return;
-    if (mnemonic == null || mnemonic.isEmpty) {
+    // Build list of coins that have an exportable seed (exclude Lightning)
+    final exportableCoins = wallet.orderedCoins
+        .where((cs) => cs.adapter.ticker != 'SATS' && cs.adapter.ticker != 'TSATS')
+        .toList();
+
+    if (exportableCoins.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No seed found')),
+        const SnackBar(content: Text('No exportable seeds found')),
       );
       return;
     }
 
-    final words = mnemonic.split(' ');
+    // If only one coin, skip the picker
+    String? chosenTicker;
+    if (exportableCoins.length == 1) {
+      chosenTicker = exportableCoins.first.adapter.ticker;
+    } else {
+      chosenTicker = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          backgroundColor: const Color(0xFF16213E),
+          title: const Text('Which coin?', style: TextStyle(color: Colors.white)),
+          children: exportableCoins.map((cs) {
+            final color = Color(int.parse(cs.adapter.color.replaceFirst('#', '0xFF')));
+            return SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, cs.adapter.ticker),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 14,
+                    backgroundColor: color.withValues(alpha: 0.15),
+                    child: Text(
+                      cs.adapter.ticker.length > 3 ? cs.adapter.ticker.substring(0, 3) : cs.adapter.ticker,
+                      style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(cs.adapter.coinName, style: const TextStyle(color: Colors.white)),
+                ],
+              ),
+            );
+          }).toList(),
+        ),
+      );
+    }
+
+    if (chosenTicker == null || !context.mounted) return;
+
+    final seed = await wallet.exportSeed(chosenTicker);
+    if (!context.mounted) return;
+
+    if (seed == null || seed.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No seed found for this coin')),
+      );
+      return;
+    }
+
+    final words = seed.split(' ');
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF16213E),
@@ -254,11 +300,10 @@ class SettingsScreen extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('Your Seed Phrase',
-                style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold)),
+            Text(
+              '${wallet.coin(chosenTicker!).adapter.coinName} Seed Phrase',
+              style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 8),
             const Text(
               'Keep this private. Anyone with these words controls your wallet.',
@@ -270,41 +315,40 @@ class SettingsScreen extends StatelessWidget {
               decoration: BoxDecoration(
                 color: const Color(0xFF1A1A2E),
                 borderRadius: BorderRadius.circular(12),
-                border:
-                    Border.all(color: const Color(0xFF4A90E2), width: 1),
+                border: Border.all(color: const Color(0xFF4A90E2), width: 1),
               ),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: words.asMap().entries.map((e) {
-                  return Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF16213E),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                          color:
-                              const Color(0xFF4A90E2).withValues(alpha: 0.4)),
+              child: words.length == 1
+                  // Single token (hex key) — show as plain text
+                  ? SelectableText(
+                      seed,
+                      style: const TextStyle(color: Color(0xFF69FFDA), fontSize: 13, fontFamily: 'monospace'),
+                    )
+                  // Mnemonic words — show as chips
+                  : Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: words.asMap().entries.map((e) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF16213E),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFF4A90E2).withValues(alpha: 0.4)),
+                          ),
+                          child: Text(
+                            '${e.key + 1}. ${e.value}',
+                            style: const TextStyle(color: Colors.white, fontSize: 13, fontFamily: 'monospace'),
+                          ),
+                        );
+                      }).toList(),
                     ),
-                    child: Text(
-                      '${e.key + 1}. ${e.value}',
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontFamily: 'monospace'),
-                    ),
-                  );
-                }).toList(),
-              ),
             ),
             const SizedBox(height: 16),
             ElevatedButton.icon(
               onPressed: () {
-                Clipboard.setData(ClipboardData(text: mnemonic));
+                Clipboard.setData(ClipboardData(text: seed));
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                      content: Text('Seed phrase copied to clipboard')),
+                  const SnackBar(content: Text('Seed phrase copied to clipboard')),
                 );
               },
               icon: const Icon(Icons.copy),
@@ -313,8 +357,7 @@ class SettingsScreen extends StatelessWidget {
                 backgroundColor: const Color(0xFF4A90E2),
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
             ),
             const SizedBox(height: 24),
@@ -373,10 +416,7 @@ class _RareSatScannerState extends State<_RareSatScanner> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Text('Rare Sat Scanner',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold)),
+              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
           Text(
             '${widget.address.substring(0, 12)}...${widget.address.substring(widget.address.length - 6)}',
@@ -464,10 +504,7 @@ class _ManualOrderSheetState extends State<_ManualOrderSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Text('Drag to Reorder',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold)),
+              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 16),
           ReorderableListView(
             shrinkWrap: true,
@@ -494,17 +531,13 @@ class _ManualOrderSheetState extends State<_ManualOrderSheet> {
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.drag_handle,
-                        color: Colors.white38, size: 20),
+                    const Icon(Icons.drag_handle, color: Colors.white38, size: 20),
                     const SizedBox(width: 12),
                     Text(cs.adapter.coinName,
-                        style: TextStyle(
-                            color: color,
-                            fontWeight: FontWeight.w600)),
+                        style: TextStyle(color: color, fontWeight: FontWeight.w600)),
                     const Spacer(),
                     Text(cs.adapter.ticker,
-                        style: const TextStyle(
-                            color: Colors.white38, fontSize: 12)),
+                        style: const TextStyle(color: Colors.white38, fontSize: 12)),
                   ],
                 ),
               );
@@ -517,8 +550,7 @@ class _ManualOrderSheetState extends State<_ManualOrderSheet> {
               backgroundColor: const Color(0xFF4A90E2),
               foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
             child: const Text('Done'),
           ),
@@ -539,8 +571,7 @@ class _SectionHeader extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 8, top: 4),
       child: Text(
         title.toUpperCase(),
-        style: const TextStyle(
-            color: Colors.white38, fontSize: 11, letterSpacing: 1.4),
+        style: const TextStyle(color: Colors.white38, fontSize: 11, letterSpacing: 1.4),
       ),
     );
   }
@@ -566,18 +597,15 @@ class _SettingsTile extends StatelessWidget {
       decoration: BoxDecoration(
         color: const Color(0xFF16213E),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-            color: const Color(0xFF4A90E2).withValues(alpha: 0.2)),
+        border: Border.all(color: const Color(0xFF4A90E2).withValues(alpha: 0.2)),
       ),
       child: ListTile(
         leading: Icon(icon, color: const Color(0xFF4A90E2)),
         title: Text(label, style: const TextStyle(color: Colors.white)),
         subtitle: subtitle != null
-            ? Text(subtitle!,
-                style: const TextStyle(color: Colors.white38, fontSize: 12))
+            ? Text(subtitle!, style: const TextStyle(color: Colors.white38, fontSize: 12))
             : null,
-        trailing:
-            const Icon(Icons.chevron_right, color: Colors.white38),
+        trailing: const Icon(Icons.chevron_right, color: Colors.white38),
         onTap: onTap,
       ),
     );
@@ -605,16 +633,12 @@ class _OrderTile extends StatelessWidget {
         color: const Color(0xFF16213E),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: selected
-              ? const Color(0xFF4A90E2)
-              : const Color(0xFF4A90E2).withValues(alpha: 0.2),
+          color: selected ? const Color(0xFF4A90E2) : const Color(0xFF4A90E2).withValues(alpha: 0.2),
         ),
       ),
       child: ListTile(
         title: Text(label, style: const TextStyle(color: Colors.white)),
-        subtitle: Text(subtitle,
-            style:
-                const TextStyle(color: Colors.white38, fontSize: 12)),
+        subtitle: Text(subtitle, style: const TextStyle(color: Colors.white38, fontSize: 12)),
         trailing: selected
             ? const Icon(Icons.check_circle, color: Color(0xFF4A90E2))
             : const Icon(Icons.circle_outlined, color: Colors.white24),
@@ -645,9 +669,7 @@ class _CurrencyTile extends StatelessWidget {
         color: const Color(0xFF16213E),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: selected
-              ? const Color(0xFF4A90E2)
-              : const Color(0xFF4A90E2).withValues(alpha: 0.2),
+          color: selected ? const Color(0xFF4A90E2) : const Color(0xFF4A90E2).withValues(alpha: 0.2),
         ),
       ),
       child: ListTile(

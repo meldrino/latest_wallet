@@ -3,12 +3,18 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/nft.dart';
+import '../services/nft_service.dart';
 import '../services/wallet_provider.dart';
 import '../widgets/nanswap_username_sheet.dart';
 
 class NftScreen extends StatefulWidget {
   final NaNft? initialNft;
-  const NftScreen({super.key, this.initialNft});
+
+  /// If provided, only fetches NFTs for this specific coin ticker (e.g. 'XNO' or 'BAN').
+  /// If null, fetches all NaNFTs across all supported coins (home screen view).
+  final String? ticker;
+
+  const NftScreen({super.key, this.initialNft, this.ticker});
 
   @override
   State<NftScreen> createState() => _NftScreenState();
@@ -16,16 +22,72 @@ class NftScreen extends StatefulWidget {
 
 class _NftScreenState extends State<NftScreen> {
   NaNft? _selectedNft;
+  List<NaNft> _nfts = [];
+  bool _loading = true;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
     _selectedNft = widget.initialNft;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  Future<void> _load() async {
+    setState(() { _loading = true; _error = null; });
+    try {
       final wallet = context.read<WalletProvider>();
-      final cs = wallet.coin('XNO');
-      if (cs.nfts.isEmpty && !cs.nftsLoading) wallet.loadNfts('XNO');
-    });
+      final results = await _fetchNfts(wallet);
+      if (mounted) setState(() { _nfts = results; _loading = false; });
+    } catch (e) {
+      if (mounted) setState(() { _error = e.toString(); _loading = false; });
+    }
+  }
+
+  Future<List<NaNft>> _fetchNfts(WalletProvider wallet) async {
+    final ticker = widget.ticker;
+
+    if (ticker != null) {
+      // Single coin — fetch only for that coin's address
+      final cs = wallet.coin(ticker);
+      final address = cs.address ?? '';
+      if (address.isEmpty || cs.adapter.nftApiBase.isEmpty) return [];
+      final service = NftService(cs.adapter);
+      return service.fetchCollection(
+        address,
+        nanswapUsername: ticker == 'XNO' ? wallet.nanswapArtUsername : null,
+      );
+    } else {
+      // All coins — fetch XNO and BAN and merge
+      final all = <String, NaNft>{};
+
+      for (final t in ['XNO', 'BAN']) {
+        try {
+          final cs = wallet.coin(t);
+          final address = cs.address ?? '';
+          if (address.isEmpty || cs.adapter.nftApiBase.isEmpty) continue;
+          final service = NftService(cs.adapter);
+          final items = await service.fetchCollection(
+            address,
+            nanswapUsername: t == 'XNO' ? wallet.nanswapArtUsername : null,
+          );
+          for (final n in items) {
+            final key = n.mintHash.isNotEmpty ? n.mintHash : '${n.name}|${n.imageUrl}';
+            all.putIfAbsent(key, () => n);
+          }
+        } catch (_) {
+          // Skip failed coin, continue with others
+        }
+      }
+
+      return all.values.toList();
+    }
+  }
+
+  String get _title {
+    if (widget.ticker == 'XNO') return 'Nano NFTs';
+    if (widget.ticker == 'BAN') return 'Banano NFTs';
+    return 'NaNFT Gallery';
   }
 
   @override
@@ -41,28 +103,23 @@ class _NftScreenState extends State<NftScreen> {
       backgroundColor: const Color(0xFF1A1A2E),
       appBar: AppBar(
         backgroundColor: const Color(0xFF16213E),
-        title: const Text('NaNFT Gallery',
-            style: TextStyle(color: Colors.white)),
+        title: Text(_title, style: const TextStyle(color: Colors.white)),
         iconTheme: const IconThemeData(color: Colors.white),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.link, color: Colors.white),
-            tooltip: 'Link Nanswap Art profile',
-            onPressed: () {
-              final w = context.read<WalletProvider>();
-              showNanswapUsernameSheet(
-                context,
-                w,
-                onSaved: () => w.loadNfts('XNO'),
-              );
-            },
-          ),
+          if (widget.ticker == 'XNO' || widget.ticker == null)
+            IconButton(
+              icon: const Icon(Icons.link, color: Colors.white),
+              tooltip: 'Link Nanswap Art profile',
+              onPressed: () {
+                final w = context.read<WalletProvider>();
+                showNanswapUsernameSheet(context, w, onSaved: _load);
+              },
+            ),
           IconButton(
             icon: const Icon(Icons.storefront_outlined, color: Colors.white),
             tooltip: 'Marketplace',
             onPressed: () async {
-              final uri = Uri.parse(
-                  'https://nanswap.com/art?status=listed&sort=price_asc');
+              final uri = Uri.parse('https://nanswap.com/art?status=listed&sort=price_asc');
               if (await canLaunchUrl(uri)) {
                 await launchUrl(uri, mode: LaunchMode.externalApplication);
               }
@@ -70,22 +127,19 @@ class _NftScreenState extends State<NftScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: () =>
-                context.read<WalletProvider>().loadNfts('XNO'),
+            onPressed: _loading ? null : _load,
           ),
         ],
       ),
       body: Consumer<WalletProvider>(
         builder: (context, wallet, _) {
-          final cs = wallet.coin('XNO');
-          final profile = wallet.nanswapArtUsername?.trim();
           return Column(
             children: [
+              // Info banner
               Material(
                 color: const Color(0xFF4A90E2).withValues(alpha: 0.12),
                 child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -96,47 +150,55 @@ class _NftScreenState extends State<NftScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
-                              'Loaded by your Nano address first',
-                              style: TextStyle(
+                            Text(
+                              widget.ticker != null
+                                  ? 'Showing NFTs for your ${widget.ticker} address'
+                                  : 'Showing all NaNFTs across your Nano and Banano addresses',
+                              style: const TextStyle(
                                   color: Colors.white,
                                   fontWeight: FontWeight.w600,
                                   fontSize: 13),
                             ),
                             const SizedBox(height: 4),
-                            Text(
-                              profile != null && profile.isNotEmpty
-                                  ? 'Also merging Nanswap profile “$profile” when their API has no match for the address alone.'
-                                  : 'If the gallery is empty, Nanswap’s servers may only index your collection under a profile name — add it below to merge.',
-                              style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.65),
-                                  fontSize: 12,
-                                  height: 1.35),
-                            ),
-                            const SizedBox(height: 6),
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: TextButton(
-                                onPressed: () {
-                                  showNanswapUsernameSheet(
-                                    context,
-                                    wallet,
-                                    onSaved: () => wallet.loadNfts('XNO'),
-                                  );
-                                },
-                                style: TextButton.styleFrom(
-                                  foregroundColor: const Color(0xFF4A90E2),
-                                  padding: EdgeInsets.zero,
-                                  minimumSize: Size.zero,
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                child: Text(
-                                    profile != null && profile.isNotEmpty
+                            Builder(builder: (context) {
+                              final profile = wallet.nanswapArtUsername?.trim();
+                              return Text(
+                                profile != null && profile.isNotEmpty
+                                    ? 'Also merging Nanswap profile "$profile".'
+                                    : 'If empty, add a Nanswap Art profile name to merge results.',
+                                style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.65),
+                                    fontSize: 12,
+                                    height: 1.35),
+                              );
+                            }),
+                            if (widget.ticker == 'XNO' || widget.ticker == null) ...[
+                              const SizedBox(height: 6),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: TextButton(
+                                  onPressed: () {
+                                    showNanswapUsernameSheet(
+                                      context,
+                                      wallet,
+                                      onSaved: _load,
+                                    );
+                                  },
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: const Color(0xFF4A90E2),
+                                    padding: EdgeInsets.zero,
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  child: Builder(builder: (context) {
+                                    final profile = wallet.nanswapArtUsername?.trim();
+                                    return Text(profile != null && profile.isNotEmpty
                                         ? 'Edit profile name'
-                                        : 'Add optional profile name'),
+                                        : 'Add optional profile name');
+                                  }),
+                                ),
                               ),
-                            ),
+                            ],
                           ],
                         ),
                       ),
@@ -144,147 +206,71 @@ class _NftScreenState extends State<NftScreen> {
                   ),
                 ),
               ),
-              if (wallet.errorMessage != null)
-                Material(
-                  color: Colors.orange.withValues(alpha: 0.15),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 10),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.info_outline,
-                            color: Colors.orangeAccent, size: 20),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            wallet.errorMessage!,
-                            style: const TextStyle(
-                                color: Colors.white70, fontSize: 12),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+
+              // Marketplace link
               GestureDetector(
                 onTap: () async {
-                  final uri = Uri.parse(
-                      'https://nanswap.com/art?status=listed&sort=price_asc');
+                  final uri = Uri.parse('https://nanswap.com/art?status=listed&sort=price_asc');
                   if (await canLaunchUrl(uri)) {
-                    await launchUrl(uri,
-                        mode: LaunchMode.externalApplication);
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
                   }
                 },
                 child: Container(
                   margin: const EdgeInsets.all(16),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 16, vertical: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   decoration: BoxDecoration(
                     color: const Color(0xFF16213E),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                        color: const Color(0xFF4A90E2).withValues(alpha: 0.4)),
+                    border: Border.all(color: const Color(0xFF4A90E2).withValues(alpha: 0.4)),
                   ),
                   child: const Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.storefront_outlined,
-                          color: Color(0xFF4A90E2), size: 18),
+                      Icon(Icons.storefront_outlined, color: Color(0xFF4A90E2), size: 18),
                       SizedBox(width: 8),
                       Text('Browse NaNFT Marketplace',
-                          style: TextStyle(
-                              color: Color(0xFF4A90E2),
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600)),
-                      SizedBox(width: 8),
-                      Icon(Icons.open_in_new,
-                          color: Color(0xFF4A90E2), size: 14),
+                          style: TextStyle(color: Color(0xFF4A90E2), fontSize: 14)),
                     ],
                   ),
                 ),
               ),
+
+              // Content
               Expanded(
-                child: _buildGallery(context, wallet, cs),
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator(color: Color(0xFF4A90E2)))
+                    : _error != null
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(_error!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(color: Colors.white54)),
+                            ),
+                          )
+                        : _nfts.isEmpty
+                            ? const Center(
+                                child: Text('No NFTs found',
+                                    style: TextStyle(color: Colors.white38)),
+                              )
+                            : GridView.builder(
+                                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 2,
+                                  crossAxisSpacing: 12,
+                                  mainAxisSpacing: 12,
+                                  childAspectRatio: 0.85,
+                                ),
+                                itemCount: _nfts.length,
+                                itemBuilder: (_, i) => _NftCard(
+                                  nft: _nfts[i],
+                                  onTap: () => setState(() => _selectedNft = _nfts[i]),
+                                ),
+                              ),
               ),
             ],
           );
         },
-      ),
-    );
-  }
-
-  Widget _buildGallery(
-      BuildContext context, WalletProvider wallet, CoinState cs) {
-    if (cs.nftsLoading) {
-      return const Center(
-          child: CircularProgressIndicator(color: Color(0xFF4A90E2)));
-    }
-    if (cs.nfts.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.collections_outlined,
-                color: Colors.white24, size: 64),
-            const SizedBox(height: 16),
-            const Text('No NaNFTs in this wallet',
-                style: TextStyle(color: Colors.white54, fontSize: 16)),
-            const SizedBox(height: 8),
-            const Text('NaNFTs you own will appear here',
-                style: TextStyle(color: Colors.white38, fontSize: 13)),
-            const SizedBox(height: 12),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 24),
-              child: Text(
-                'This screen already asks Nanswap for NaNFTs tied to your Nano '
-                'address. If you still see nothing, add your nanswap.com/art '
-                'profile name so we can merge what their API hides from address-only queries.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white30, fontSize: 12),
-              ),
-            ),
-            const SizedBox(height: 20),
-            ElevatedButton.icon(
-              onPressed: () {
-                showNanswapUsernameSheet(
-                  context,
-                  wallet,
-                  onSaved: () => wallet.loadNfts('XNO'),
-                );
-              },
-              icon: const Icon(Icons.link, size: 18),
-              label: const Text('Add Nanswap Art profile name'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF4A90E2),
-                foregroundColor: Colors.white,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextButton(
-              onPressed: () => wallet.loadNfts('XNO'),
-              child: const Text('Refresh gallery',
-                  style: TextStyle(color: Colors.white54)),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 12,
-        childAspectRatio: 0.75,
-      ),
-      itemCount: cs.nfts.length,
-      itemBuilder: (_, i) => _NftCard(
-        nft: cs.nfts[i],
-        onTap: () => setState(() => _selectedNft = cs.nfts[i]),
       ),
     );
   }
@@ -293,7 +279,6 @@ class _NftScreenState extends State<NftScreen> {
 class _NftCard extends StatelessWidget {
   final NaNft nft;
   final VoidCallback onTap;
-
   const _NftCard({required this.nft, required this.onTap});
 
   @override
@@ -304,69 +289,53 @@ class _NftCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: const Color(0xFF16213E),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-              color: const Color(0xFF4A90E2).withValues(alpha: 0.2)),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              flex: 3,
               child: ClipRRect(
-                borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(16)),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
                 child: nft.imageUrl.isNotEmpty
                     ? Image.network(
                         nft.imageUrl,
                         fit: BoxFit.cover,
-                        loadingBuilder: (_, child, progress) {
-                          if (progress == null) return child;
-                          return const Center(
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Color(0xFF4A90E2)));
-                        },
+                        width: double.infinity,
                         errorBuilder: (_, __, ___) => Container(
                           color: const Color(0xFF0F3460),
-                          child: const Icon(Icons.broken_image,
-                              color: Colors.white24, size: 40),
+                          child: const Icon(Icons.broken_image, color: Colors.white24, size: 40),
                         ),
                       )
                     : Container(
                         color: const Color(0xFF0F3460),
-                        child: const Icon(Icons.image,
-                            color: Colors.white24, size: 40),
+                        child: const Icon(Icons.image, color: Colors.white24, size: 40),
                       ),
               ),
             ),
-            Expanded(
-              flex: 1,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    nft.name,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (nft.collection != null)
                     Text(
-                      nft.name,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      nft.collection!,
+                      style: const TextStyle(color: Colors.white38, fontSize: 10),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (nft.collection != null)
-                      Text(
-                        nft.collection!,
-                        style: const TextStyle(
-                            color: Colors.white38, fontSize: 10),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                  ],
-                ),
+                ],
               ),
             ),
           ],
@@ -407,8 +376,7 @@ class _NftDetailView extends StatelessWidget {
                   ? Image.network(nft.imageUrl, fit: BoxFit.cover)
                   : Container(
                       color: const Color(0xFF16213E),
-                      child: const Icon(Icons.image,
-                          color: Colors.white24, size: 80),
+                      child: const Icon(Icons.image, color: Colors.white24, size: 80),
                     ),
             ),
             Padding(
@@ -430,19 +398,15 @@ class _NftDetailView extends StatelessWidget {
                       ),
                       if (nft.edition != null && nft.supply != null)
                         Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                           decoration: BoxDecoration(
-                            color:
-                                const Color(0xFF4A90E2).withValues(alpha: 0.2),
+                            color: const Color(0xFF4A90E2).withValues(alpha: 0.2),
                             borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                                color: const Color(0xFF4A90E2)),
+                            border: Border.all(color: const Color(0xFF4A90E2)),
                           ),
                           child: Text(
                             '#${nft.edition} / ${nft.supply}',
-                            style: const TextStyle(
-                                color: Color(0xFF4A90E2), fontSize: 12),
+                            style: const TextStyle(color: Color(0xFF4A90E2), fontSize: 12),
                           ),
                         ),
                     ],
@@ -450,8 +414,7 @@ class _NftDetailView extends StatelessWidget {
                   if (nft.collection != null) ...[
                     const SizedBox(height: 4),
                     Text(nft.collection!,
-                        style: const TextStyle(
-                            color: Color(0xFF4A90E2), fontSize: 14)),
+                        style: const TextStyle(color: Color(0xFF4A90E2), fontSize: 14)),
                   ],
                   if (nft.mintHash.isNotEmpty) ...[
                     const SizedBox(height: 16),
@@ -459,12 +422,9 @@ class _NftDetailView extends StatelessWidget {
                       width: double.infinity,
                       child: OutlinedButton.icon(
                         onPressed: () async {
-                          final uri = Uri.parse(
-                            'https://nanswap.com/art/assets/${nft.mintHash}',
-                          );
+                          final uri = Uri.parse('https://nanswap.com/art/assets/${nft.mintHash}');
                           if (await canLaunchUrl(uri)) {
-                            await launchUrl(uri,
-                                mode: LaunchMode.externalApplication);
+                            await launchUrl(uri, mode: LaunchMode.externalApplication);
                           }
                         },
                         icon: const Icon(Icons.open_in_new, size: 18),
@@ -472,8 +432,7 @@ class _NftDetailView extends StatelessWidget {
                         style: OutlinedButton.styleFrom(
                           foregroundColor: const Color(0xFF4A90E2),
                           side: const BorderSide(color: Color(0xFF4A90E2)),
-                          padding: const EdgeInsets.symmetric(
-                              vertical: 12, horizontal: 16),
+                          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
                         ),
                       ),
                     ),
@@ -481,40 +440,28 @@ class _NftDetailView extends StatelessWidget {
                   const SizedBox(height: 16),
                   if (nft.description.isNotEmpty) ...[
                     Text(nft.description,
-                        style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 14,
-                            height: 1.5)),
+                        style: const TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
                     const SizedBox(height: 20),
                   ],
                   if (nft.attributes.isNotEmpty) ...[
                     const Text('Attributes',
-                        style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600)),
+                        style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 12),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
                       children: nft.attributes.entries.map((e) {
                         return Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                           decoration: BoxDecoration(
                             color: const Color(0xFF16213E),
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                                color: const Color(0xFF4A90E2)
-                                    .withValues(alpha: 0.3)),
+                            border: Border.all(color: const Color(0xFF4A90E2).withValues(alpha: 0.3)),
                           ),
                           child: Column(
                             children: [
-                              Text(
-                                  e.key.toString().toUpperCase(),
-                                  style: const TextStyle(
-                                      color: Colors.white38,
-                                      fontSize: 10)),
+                              Text(e.key.toString().toUpperCase(),
+                                  style: const TextStyle(color: Colors.white38, fontSize: 10)),
                               const SizedBox(height: 2),
                               Text(e.value.toString(),
                                   style: const TextStyle(
@@ -529,8 +476,7 @@ class _NftDetailView extends StatelessWidget {
                     const SizedBox(height: 20),
                   ],
                   const Text('Mint Hash',
-                      style:
-                          TextStyle(color: Colors.white54, fontSize: 12)),
+                      style: TextStyle(color: Colors.white54, fontSize: 12)),
                   const SizedBox(height: 4),
                   Text(nft.mintHash,
                       style: const TextStyle(

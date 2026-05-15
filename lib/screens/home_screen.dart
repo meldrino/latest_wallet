@@ -5,7 +5,7 @@ import 'package:provider/provider.dart';
 import '../services/wallet_provider.dart';
 import 'coin_screen.dart';
 import 'settings_screen.dart';
-import 'delete_wallet_screen.dart';
+import 'nft_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -14,7 +14,6 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<WalletProvider>(
       builder: (context, wallet, _) {
-        // Calculate total fiat value
         double totalValue = 0;
         for (final cs in wallet.orderedCoins) {
           totalValue += cs.fiatValue;
@@ -25,9 +24,15 @@ class HomeScreen extends StatelessWidget {
           appBar: AppBar(
             backgroundColor: const Color(0xFF16213E),
             elevation: 0,
-            title: const Text('NanoWallet',
+            title: const Text('Meldrino Wallet',
                 style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
             actions: [
+              IconButton(
+                icon: const Icon(Icons.collections_outlined, color: Colors.white70),
+                tooltip: 'NFTs',
+                onPressed: () => Navigator.push(context,
+                    MaterialPageRoute(builder: (_) => const NftScreen())),
+              ),
               IconButton(
                 icon: const Icon(Icons.settings_outlined, color: Colors.white70),
                 onPressed: () => Navigator.push(context,
@@ -58,9 +63,11 @@ class HomeScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        totalValue == 0 ? "${wallet.currentCurrencySymbol}0.00" : 
-                        totalValue < 0.01 ? "${wallet.currentCurrencySymbol}${totalValue.toStringAsFixed(4)}" :
-                        "${wallet.currentCurrencySymbol}${totalValue.toStringAsFixed(2)}",
+                        totalValue == 0
+                            ? '${wallet.currentCurrencySymbol}0.00'
+                            : totalValue < 0.01
+                                ? '${wallet.currentCurrencySymbol}${totalValue.toStringAsFixed(4)}'
+                                : '${wallet.currentCurrencySymbol}${totalValue.toStringAsFixed(2)}',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 32,
@@ -71,7 +78,8 @@ class HomeScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(height: 24),
+
+                const SizedBox(height: 20),
 
                 // Receive Status (if any)
                 if (wallet.receiveStatus != null)
@@ -124,8 +132,7 @@ class HomeScreen extends StatelessWidget {
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) =>
-                              CoinScreen(ticker: cs.adapter.ticker),
+                          builder: (_) => CoinScreen(ticker: cs.adapter.ticker),
                         ),
                       ),
                     )),
@@ -155,14 +162,14 @@ class _CoinCard extends StatelessWidget {
     final ticker = adapter.ticker;
     final balance = wallet.formatBalance(ticker, coinState.account?.balance);
     final fiat = wallet.formatFiatValue(ticker);
-    final color = Color(
-        int.parse(adapter.color.replaceFirst('#', '0xFF')));
-    
-    // Select the correct asset icon based on ticker
+    final color = Color(int.parse(adapter.color.replaceFirst('#', '0xFF')));
+
     String iconPath = 'assets/icon.png';
     if (ticker == 'XNO' || ticker == 'NANO') iconPath = 'assets/nano.png';
     else if (ticker == 'BAN') iconPath = 'assets/banano.png';
     else if (ticker == 'SATS') iconPath = 'assets/sats.png';
+    else if (ticker == 'TSATS') iconPath = 'assets/sats.png';
+    else if (ticker == 'VRSC') iconPath = 'assets/vrsc.png';
 
     return Hero(
       tag: 'coin_$ticker',
@@ -174,7 +181,7 @@ class _CoinCard extends StatelessWidget {
             margin: const EdgeInsets.only(bottom: 12),
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
-              color: const Color(0xFF16213E), // Neutral dark background
+              color: const Color(0xFF16213E),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
             ),
@@ -183,21 +190,32 @@ class _CoinCard extends StatelessWidget {
                 Container(
                   width: 48,
                   height: 48,
-                  decoration: BoxDecoration(
+                  decoration: const BoxDecoration(
                     color: Colors.transparent,
                     shape: BoxShape.circle,
                   ),
                   child: ClipOval(
-                    child: Image.asset(
-                      iconPath,
-                      fit: BoxFit.contain,
-                      errorBuilder: (context, error, stackTrace) => Center(
-                        child: Text(
-                          ticker[0],
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 20,
+                    child: ColorFiltered(
+                      colorFilter: ticker == 'TSATS'
+                          ? const ColorFilter.matrix(<double>[
+                              0.2126, 0.7152, 0.0722, 0, 0,
+                              0.2126, 0.7152, 0.0722, 0, 0,
+                              0.2126, 0.7152, 0.0722, 0, 0,
+                              0,      0,      0,      1, 0,
+                            ])
+                          : const ColorFilter.mode(
+                              Colors.transparent, BlendMode.dst),
+                      child: Image.asset(
+                        iconPath,
+                        fit: BoxFit.contain,
+                        errorBuilder: (context, error, stackTrace) => Center(
+                          child: Text(
+                            ticker[0],
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 20,
+                            ),
                           ),
                         ),
                       ),
@@ -219,8 +237,7 @@ class _CoinCard extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         fiat.isNotEmpty ? fiat : '\$0.00',
-                        style: const TextStyle(
-                            color: Colors.white70, fontSize: 13),
+                        style: const TextStyle(color: Colors.white70, fontSize: 13),
                       ),
                     ],
                   ),
@@ -236,18 +253,18 @@ class _CoinCard extends StatelessWidget {
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    if (coinState.account != null && coinState.account!.pending > BigInt.zero)
+                    if (coinState.account != null &&
+                        coinState.account!.pending > BigInt.zero)
                       Text(
                         '+ ${wallet.formatBalance(ticker, coinState.account!.pending)} pending',
                         style: const TextStyle(
-                            color: Colors.white70, 
+                            color: Colors.white70,
                             fontSize: 10,
                             fontStyle: FontStyle.italic),
                       ),
                     Text(
                       ticker,
-                      style: const TextStyle(
-                          color: Colors.white70, fontSize: 12),
+                      style: const TextStyle(color: Colors.white70, fontSize: 12),
                     ),
                   ],
                 ),

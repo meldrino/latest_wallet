@@ -12,6 +12,12 @@ class LightningAdapter extends CoinAdapter {
   String get coinName => 'Sats';
 
   @override
+  String get keychainId => 'lightning';
+
+  @override
+  String get keychainLabel => 'Lightning';
+
+  @override
   String get color => '#F7931A';
 
   @override

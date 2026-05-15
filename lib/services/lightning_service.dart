@@ -1,57 +1,32 @@
 // lib/services/lightning_service.dart
-// LND REST API implementation
-// Node: 192.168.1.199:8080 (HTTPS, self-signed cert)
-// Network: signet (test) - change to mainnet when ready
+//
+// LND proxy client for Andy's Wallet.
+// All calls go to meldrino.com/lnd-api/ (nginx → lnd_api.py on claw Pi).
+// The macaroon never leaves the Pi. JWT auth via LndAuthService.
+// Named constructors preserved for compatibility with wallet_provider.dart.
 
 import 'dart:convert';
-import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:http/io_client.dart';
 import '../models/transaction.dart';
+import 'lnd_auth_service.dart';
 
 class LightningService {
-  static const String _lndHost = '192.168.1.199';
-  static const int _lndPort = 8080;
+  // 'signet' or 'mainnet' — kept for named constructor compatibility.
+  // The proxy handles both nodes; we pass the network as a query param.
+  final String network;
 
-  // Admin macaroon hex - required for all authenticated requests
-  static const String _macaroonHex =
-      '0201036c6e6402f801030a10591df32229b77a8b9199a4bd7123bf4e'
-      '1201301a160a0761646472657373120472656164120577726974651a'
-      '130a04696e666f120472656164120577726974651a170a08696e766f'
-      '69636573120472656164120577726974651a210a086d616361726f6f'
-      '6e120867656e6572617465120472656164120577726974651a160a07'
-      '6d657373616765120472656164120577726974651a170a086f666663'
-      '6861696e120472656164120577726974651a160a076f6e636861696e'
-      '120472656164120577726974651a140a057065657273120472656164'
-      '120577726974651a180a067369676e6572120867656e657261746512'
-      '0472656164000006201eedd1640d552933fd4c9a4a1304cf83b05341'
-      'e8df217d30d366cd2b3a7f8ca4';
+  LightningService.signet() : network = 'signet';
+  LightningService.mainnet() : network = 'mainnet';
+
+  static const String _baseUrl = 'https://meldrino.com/lnd-api';
 
   bool _running = false;
-
   bool get isRunning => _running;
 
-  // Creates an HTTP client that accepts LND's self-signed TLS certificate
-  http.Client _createClient() {
-    final ioClient = HttpClient()
-      ..badCertificateCallback =
-          (X509Certificate cert, String host, int port) => true;
-    return IOClient(ioClient);
-  }
-
-  Map<String, String> get _headers => {
-        'Grpc-Metadata-macaroon': _macaroonHex,
-        'Content-Type': 'application/json',
-      };
-
-  Uri _uri(String path) =>
-      Uri.https('$_lndHost:$_lndPort', path);
-
   Future<void> start(String mnemonic) async {
-    // LND manages its own wallet - mnemonic not used here
-    // Just verify we can reach the node
     try {
-      await getNodeInfo();
+      await getBalanceSats();
       _running = true;
     } catch (e) {
       _running = false;
@@ -63,240 +38,171 @@ class LightningService {
     _running = false;
   }
 
-  Future<void> sync() async {
-    // LND handles sync automatically via neutrino
-    // This is a no-op but kept for interface compatibility
+  Future<void> sync() async {}
+
+  // ── HTTP helpers ────────────────────────────────────────────────────────────
+
+  Future<Map<String, String>> _headers() async {
+    final headers = await LndAuthService.getAuthHeaders();
+    if (headers == null) throw Exception('Not authenticated — biometric required');
+    return headers;
   }
 
-  // Returns node info - useful for checking connectivity
-  Future<Map<String, dynamic>> getNodeInfo() async {
-    final client = _createClient();
-    try {
-      final response = await client.get(
-        _uri('/v1/getinfo'),
-        headers: _headers,
-      );
-      if (response.statusCode != 200) {
-        throw Exception('LND getinfo failed: ${response.statusCode}');
-      }
-      return jsonDecode(response.body) as Map<String, dynamic>;
-    } finally {
-      client.close();
+  Future<Map<String, dynamic>> _get(String path) async {
+    final headers = await _headers();
+    final separator = path.contains('?') ? '&' : '?';
+    final uri = Uri.parse('$_baseUrl$path${separator}network=$network');
+    final response = await http.get(uri, headers: headers)
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode == 401) {
+      await LndAuthService.clearToken();
+      throw Exception('Authentication expired — please restart the app');
     }
+    if (response.statusCode != 200) {
+      throw Exception('LND proxy error ${response.statusCode}: ${response.body}');
+    }
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    if (data['error'] != null) throw Exception(data['error']);
+    return data;
   }
 
-  // Returns the spendable Lightning channel balance in sats
+  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) async {
+    final headers = await _headers();
+    body['network'] = network;
+    final response = await http.post(
+      Uri.parse('$_baseUrl$path'),
+      headers: headers,
+      body: jsonEncode(body),
+    ).timeout(const Duration(seconds: 15));
+    if (response.statusCode == 401) {
+      await LndAuthService.clearToken();
+      throw Exception('Authentication expired — please restart the app');
+    }
+    if (response.statusCode != 200) {
+      throw Exception('LND proxy error ${response.statusCode}: ${response.body}');
+    }
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    if (data['error'] != null) throw Exception(data['error']);
+    return data;
+  }
+
+  // ── Balance ─────────────────────────────────────────────────────────────────
+
   Future<int> getBalanceSats() async {
-    final client = _createClient();
-    try {
-      final response = await client.get(
-        _uri('/v1/balance/channels'),
-        headers: _headers,
-      );
-      if (response.statusCode != 200) {
-        throw Exception('LND balance failed: ${response.statusCode}');
-      }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      final localBalance = data['local_balance'] as Map<String, dynamic>?;
-      if (localBalance == null) return 0;
-      return int.tryParse(localBalance['sat']?.toString() ?? '0') ?? 0;
-    } finally {
-      client.close();
-    }
+    final data = await _get('/balance');
+    return int.tryParse(data['sat']?.toString() ?? '0') ?? 0;
   }
 
-  // Fetches settled invoices from LND and returns them as NanoTransaction
-  // objects so they can be displayed in the existing TransactionTile widget.
-  // Maps: hash=payment_hash, type='receive', account=memo,
-  //       amount=value_sat as BigInt, localTimestamp=settle_date, confirmed=true
+  Future<int> getSpendableSats() async {
+    final data = await _get('/spendable');
+    return int.tryParse(data['sat']?.toString() ?? '0') ?? 0;
+  }
+
+  // ── Node info ───────────────────────────────────────────────────────────────
+
+  Future<Map<String, dynamic>> getNodeInfo() async {
+    return await _get('/info');
+  }
+
+  // ── Invoice history ─────────────────────────────────────────────────────────
+
   Future<List<NanoTransaction>> getInvoiceHistory({int maxInvoices = 50}) async {
-    final client = _createClient();
-    try {
-      final uri = Uri.https(
-        '$_lndHost:$_lndPort',
-        '/v1/invoices',
-        {
-          'num_max_invoices': maxInvoices.toString(),
-          'reversed': 'true', // newest first
-        },
+    final data = await _get('/invoices?max=$maxInvoices');
+    final invoices = data['invoices'] as List<dynamic>? ?? [];
+    return invoices.reversed.map((inv) {
+      final memo = inv['memo'] as String? ?? '';
+      return NanoTransaction(
+        hash: inv['payment_request'] as String? ?? '',
+        type: 'receive',
+        account: memo.isNotEmpty ? memo : 'Lightning payment',
+        amount: BigInt.from(int.tryParse(inv['amt_paid_sat']?.toString() ?? '0') ?? 0),
+        localTimestamp: int.tryParse(inv['settle_date']?.toString() ?? '0') ?? 0,
+        confirmed: true,
       );
-      final response = await client.get(uri, headers: _headers);
-      if (response.statusCode != 200) {
-        throw Exception('LND list invoices failed: ${response.statusCode}');
-      }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      final invoices = data['invoices'] as List<dynamic>? ?? [];
-
-      final result = <NanoTransaction>[];
-      for (final inv in invoices) {
-        final state = inv['state'] as String? ?? '';
-        // Only show settled (paid) invoices
-        if (state != 'SETTLED') continue;
-
-        final hash = inv['payment_request'] as String? ?? '';
-        final memo = inv['memo'] as String? ?? '';
-        final amtSat = int.tryParse(
-              inv['amt_paid_sat']?.toString() ?? '0',
-            ) ??
-            0;
-        final settleDate = int.tryParse(
-              inv['settle_date']?.toString() ?? '0',
-            ) ??
-            0;
-
-        result.add(NanoTransaction(
-          hash: hash,
-          type: 'receive',
-          account: memo.isNotEmpty ? memo : 'Lightning payment',
-          amount: BigInt.from(amtSat),
-          localTimestamp: settleDate,
-          confirmed: true,
-        ));
-      }
-      return result;
-    } finally {
-      client.close();
-    }
+    }).toList();
   }
 
-  // Creates a Lightning invoice and returns the BOLT11 payment request string
+  // ── Create invoice ──────────────────────────────────────────────────────────
+
   Future<String> createInvoice({
     int? amountSats,
     String description = "Andy's Wallet",
     int expirySecs = 3600,
   }) async {
-    final client = _createClient();
-    try {
-      final body = <String, dynamic>{
-        'memo': description,
-        'expiry': expirySecs.toString(),
-      };
-      if (amountSats != null && amountSats > 0) {
-        body['value'] = amountSats.toString();
-      }
-
-      final response = await client.post(
-        _uri('/v1/invoices'),
-        headers: _headers,
-        body: jsonEncode(body),
-      );
-      if (response.statusCode != 200) {
-        throw Exception('LND create invoice failed: ${response.statusCode} ${response.body}');
-      }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      final paymentRequest = data['payment_request'] as String?;
-      if (paymentRequest == null || paymentRequest.isEmpty) {
-        throw Exception('LND returned empty payment request');
-      }
-      return paymentRequest;
-    } finally {
-      client.close();
-    }
+    final result = await createInvoiceRaw(
+      amountSats: amountSats,
+      description: description,
+      expirySecs: expirySecs,
+    );
+    return result['payment_request']!;
   }
 
-  // Creates a Lightning invoice and returns both the BOLT11 payment_request
-  // and the r_hash as a hex string. Used by LightningReceiveScreen so it
-  // can pass the r_hash to WalletProvider.startInvoicePolling().
   Future<Map<String, String>> createInvoiceRaw({
     int? amountSats,
     String description = "Andy's Wallet",
     int expirySecs = 3600,
   }) async {
-    final client = _createClient();
-    try {
-      final body = <String, dynamic>{
-        'memo': description,
-        'expiry': expirySecs.toString(),
-      };
-      if (amountSats != null && amountSats > 0) {
-        body['value'] = amountSats.toString();
-      }
-
-      final response = await client.post(
-        _uri('/v1/invoices'),
-        headers: _headers,
-        body: jsonEncode(body),
-      );
-      if (response.statusCode != 200) {
-        throw Exception('LND create invoice failed: ${response.statusCode} ${response.body}');
-      }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-
-      final paymentRequest = data['payment_request'] as String? ?? '';
-      if (paymentRequest.isEmpty) {
-        throw Exception('LND returned empty payment request');
-      }
-
-      // r_hash comes back as base64 — convert to hex for polling
-      final rHashBase64 = data['r_hash'] as String? ?? '';
-      final rHashBytes = base64.decode(rHashBase64);
-      final rHashHex = rHashBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-
-      return {
-        'payment_request': paymentRequest,
-        'r_hash_hex': rHashHex,
-      };
-    } finally {
-      client.close();
+    final body = <String, dynamic>{
+      'description': description,
+      'expiry_secs': expirySecs,
+    };
+    if (amountSats != null && amountSats > 0) {
+      body['amount_sats'] = amountSats;
     }
+    final data = await _post('/invoice/create', body);
+    return {
+      'payment_request': data['payment_request'] as String? ?? '',
+      'r_hash_hex': data['r_hash_hex'] as String? ?? '',
+    };
   }
 
-  // Polls invoice status by r_hash (hex string)
-  // Returns true if paid, false if still pending
+  // ── Poll invoice ────────────────────────────────────────────────────────────
+
+  /// [rHashHex] is the payment hash as lowercase hex.
   Future<bool> isInvoicePaid(String rHashHex) async {
-    final client = _createClient();
-    try {
-      // LND REST API requires r_hash as base64url encoded
-      final bytes = _hexToBytes(rHashHex);
-      final rHashBase64 = base64Url.encode(bytes);
-
-      final response = await client.get(
-        _uri('/v1/invoice/$rHashBase64'),
-        headers: _headers,
-      );
-      if (response.statusCode != 200) {
-        throw Exception('LND invoice poll failed: ${response.statusCode}');
-      }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      // state: OPEN, SETTLED, CANCELED, ACCEPTED
-      return data['state'] == 'SETTLED';
-    } finally {
-      client.close();
-    }
+    final data = await _get('/invoice/$rHashHex');
+    return data['settled'] == true;
   }
 
-  // Sends a Lightning payment given a BOLT11 invoice string
-  // Used for the FixedFloat conversion flow
+  // ── Decode invoice ──────────────────────────────────────────────────────────
+
+  Future<int> decodeInvoice(String payReq) async {
+    final data = await _get('/invoice/decode/$payReq');
+    return int.tryParse(data['num_satoshis']?.toString() ?? '0') ?? 0;
+  }
+
+  // ── Send payment ────────────────────────────────────────────────────────────
+
   Future<String> sendPayment(String bolt11Invoice) async {
-    final client = _createClient();
-    try {
-      final body = jsonEncode({
-        'payment_request': bolt11Invoice,
-      });
-      final response = await client.post(
-        _uri('/v1/channels/transactions'),
-        headers: _headers,
-        body: body,
-      );
-      if (response.statusCode != 200) {
-        throw Exception('LND send payment failed: ${response.statusCode} ${response.body}');
+    // Pre-flight: check spendable balance
+    final amountSats = await decodeInvoice(bolt11Invoice);
+    if (amountSats > 0) {
+      final spendable = await getSpendableSats();
+      if (amountSats > spendable) {
+        throw Exception(
+          'Insufficient spendable balance. '
+          'Need $amountSats sats but only $spendable sats available above reserve.',
+        );
       }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      if (data['payment_error'] != null && data['payment_error'].toString().isNotEmpty) {
-        throw Exception('Payment failed: ${data['payment_error']}');
-      }
-      return data['payment_preimage'] as String? ?? '';
-    } finally {
-      client.close();
     }
+    final data = await _post('/pay', {'payment_request': bolt11Invoice});
+    return data['payment_preimage'] as String? ?? '';
   }
 
-  // Helper: convert hex string to byte list
-  List<int> _hexToBytes(String hex) {
-    final result = <int>[];
-    for (var i = 0; i < hex.length; i += 2) {
-      result.add(int.parse(hex.substring(i, i + 2), radix: 16));
+  // ── Keysend ─────────────────────────────────────────────────────────────────
+
+  Future<String> keysend(String pubkey, int amountSats) async {
+    final spendable = await getSpendableSats();
+    if (amountSats > spendable) {
+      throw Exception(
+        'Insufficient spendable balance. '
+        'Need $amountSats sats but only $spendable sats available above reserve.',
+      );
     }
-    return result;
+    final data = await _post('/keysend', {
+      'pubkey': pubkey,
+      'amount_sats': amountSats,
+    });
+    return data['payment_preimage'] as String? ?? '';
   }
 }

@@ -1,50 +1,41 @@
 name: nanowallet
 description: Nano wallet with NaNFT support
-
 publish_to: 'none'
-
 version: 1.0.0+1
-
 environment:
   sdk: '>=3.0.0 <4.0.0'
-
 dependencies:
   flutter:
     sdk: flutter
-  
   # Crypto
   nanodart: 2.0.0
   pointycastle: ^3.9.1
   bip39_plus: ^1.1.0
   bitcoin_base: ^6.9.0
   blockchain_utils: ^5.4.0
-  
   # HTTP
   http: ^1.6.0
   url_launcher: ^6.3.2
   web_socket_channel: ^2.4.0
-  
   # Storage
   flutter_secure_storage: ^10.0.0
   path_provider: ^2.1.4
-  
+  # Auth
+  local_auth: ^2.3.0
   # UI
   qr_flutter: ^4.1.0
   cached_network_image: ^3.4.1
   flutter_svg: ^2.0.9
-  
   # Utils
   decimal: ^3.2.4
   intl: ^0.20.2
   shared_preferences: ^2.5.5
   provider: ^6.1.5+1
-
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
   flutter_launcher_icons: ^0.14.4
-
 flutter:
   uses-material-design: true
   assets:
@@ -52,7 +43,7 @@ flutter:
     - assets/nano.png
     - assets/banano.png
     - assets/sats.png
-
+    - assets/vrsc.png
 flutter_launcher_icons:
   android: true
   ios: false

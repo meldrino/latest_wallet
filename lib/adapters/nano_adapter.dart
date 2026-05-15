@@ -12,10 +12,16 @@ class NanoAdapter extends CoinAdapter {
   String get ticker => 'XNO';
 
   @override
+  String get keychainId => 'nano';
+
+  @override
+  String get keychainLabel => 'Nano family';
+
+  @override
   String get rpcUrl => 'https://natriumapi.appditto.com/proxy';
 
   @override
-  String get fallbackRpcUrl => 'https://rpc.nano.to';
+  String get fallbackRpcUrl => 'https://rainstorm.city/api';
 
   @override
   String get workServerUrl => 'https://natriumapi.appditto.com/proxy';
@@ -40,6 +46,9 @@ class NanoAdapter extends CoinAdapter {
 
   @override
   int get decimalPlaces => 30;
+
+  @override
+  int get displayDecimalPlaces => 3;
 
   @override
   String get color => '#4A90E2';

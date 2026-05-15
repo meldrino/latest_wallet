@@ -6,7 +6,9 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../services/wallet_provider.dart';
 
 class LightningReceiveScreen extends StatefulWidget {
-  const LightningReceiveScreen({super.key});
+  /// 'TSATS' = signet node, 'SATS' = real Lightning net node
+  final String ticker;
+  const LightningReceiveScreen({super.key, required this.ticker});
 
   @override
   State<LightningReceiveScreen> createState() => _LightningReceiveScreenState();
@@ -21,10 +23,12 @@ class _LightningReceiveScreenState extends State<LightningReceiveScreen> {
   bool _paid = false;
   String? _error;
 
+  bool get _isTest => widget.ticker == 'TSATS';
+
   @override
   void dispose() {
     _amountController.dispose();
-    // Cancel polling when screen is closed without payment
+    // Cancel polling when screen is closed without payment.
     context.read<WalletProvider>().cancelInvoicePolling();
     super.dispose();
   }
@@ -49,7 +53,8 @@ class _LightningReceiveScreenState extends State<LightningReceiveScreen> {
 
     try {
       final wallet = context.read<WalletProvider>();
-      final result = await wallet.lightningService.createInvoiceRaw(
+      final svc = wallet.lightningServiceFor(widget.ticker);
+      final result = await svc.createInvoiceRaw(
         amountSats: amountSats,
         description: "Andy's Wallet",
       );
@@ -63,11 +68,11 @@ class _LightningReceiveScreenState extends State<LightningReceiveScreen> {
         _loading = false;
       });
 
-      // Start polling — WalletProvider will update lightningStatus
-      wallet.startInvoicePolling(rHashHex);
+      // Start polling the correct node.
+      wallet.startInvoicePolling(rHashHex, ticker: widget.ticker);
 
-      // Watch for payment confirmation
-      _watchForPayment(wallet);
+      // Watch for payment confirmation via invoicePaid boolean — no string matching.
+      wallet.addListener(_onWalletChanged);
     } catch (e) {
       setState(() {
         _error = 'Failed to create invoice: $e';
@@ -76,16 +81,17 @@ class _LightningReceiveScreenState extends State<LightningReceiveScreen> {
     }
   }
 
-  void _watchForPayment(WalletProvider wallet) {
-    wallet.addListener(_onWalletChanged);
-  }
-
   void _onWalletChanged() {
+    // Guard: don't act if already paid or screen is gone.
+    if (_paid || !mounted) return;
+
     final wallet = context.read<WalletProvider>();
-    if (wallet.lightningStatus == 'Payment received!' && !_paid) {
+
+    // Watch invoicePaid directly — avoids timing races with the status string.
+    if (wallet.invoicePaid) {
       wallet.removeListener(_onWalletChanged);
       setState(() => _paid = true);
-      // Return true to ReceiveScreen so it refreshes the SATS balance
+      // Pop back to the receive screen so it can refresh the balance.
       Future.delayed(const Duration(seconds: 3), () {
         if (mounted) Navigator.pop(context, true);
       });
@@ -100,8 +106,10 @@ class _LightningReceiveScreenState extends State<LightningReceiveScreen> {
       backgroundColor: const Color(0xFF1A1A2E),
       appBar: AppBar(
         backgroundColor: const Color(0xFF16213E),
-        title: const Text('Receive via Lightning',
-            style: TextStyle(color: Colors.white)),
+        title: Text(
+          _isTest ? 'Receive via Lightning (Signet)' : 'Receive via Lightning',
+          style: const TextStyle(color: Colors.white),
+        ),
         iconTheme: const IconThemeData(color: Colors.white),
       ),
       body: SingleChildScrollView(
@@ -115,22 +123,24 @@ class _LightningReceiveScreenState extends State<LightningReceiveScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Signet warning banner
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: Colors.orange.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
+        // Signet warning — only shown for TSATS
+        if (_isTest) ...[
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.orange.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
+            ),
+            child: const Text(
+              '⚠️  SIGNET TEST MODE — no real funds involved. '
+              'These are worthless test sats only.',
+              style: TextStyle(color: Colors.orange, fontSize: 12),
+              textAlign: TextAlign.center,
+            ),
           ),
-          child: const Text(
-            '⚠️  SIGNET TEST MODE — no real funds involved. '
-            'These are worthless test sats only.',
-            style: TextStyle(color: Colors.orange, fontSize: 12),
-            textAlign: TextAlign.center,
-          ),
-        ),
-        const SizedBox(height: 20),
+          const SizedBox(height: 20),
+        ],
 
         // Amount entry
         TextField(
@@ -164,7 +174,7 @@ class _LightningReceiveScreenState extends State<LightningReceiveScreen> {
               : const Icon(Icons.bolt, size: 18),
           label: Text(_bolt11 == null ? 'Generate Invoice' : 'New Invoice'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF9157FF),
+            backgroundColor: _isTest ? Colors.grey.shade600 : const Color(0xFF9157FF),
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(vertical: 14),
             shape:
@@ -237,7 +247,7 @@ class _LightningReceiveScreenState extends State<LightningReceiveScreen> {
             icon: const Icon(Icons.copy, size: 16),
             label: const Text('Copy Invoice'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF9157FF),
+              backgroundColor: _isTest ? Colors.grey.shade600 : const Color(0xFF9157FF),
               foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(vertical: 12),
               shape: RoundedRectangleBorder(
