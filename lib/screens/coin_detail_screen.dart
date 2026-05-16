@@ -117,18 +117,25 @@ class CoinDetailScreen extends StatelessWidget {
                   valueColor: const Color(0xFF69FFDA),
                 ),
 
+              // Lightning keychain note
+              if (isLightning)
+                _InfoTile(
+                  label: 'Seed',
+                  value: 'Uses the nano keychain seed (shared with XNO / BAN)',
+                  valueColor: const Color(0xFF69FFDA),
+                ),
+
               const SizedBox(height: 20),
               const _SectionLabel('Actions'),
 
-              // Export seed — not available for Lightning
-              if (!isLightning)
-                _ActionButton(
-                  icon: Icons.key_rounded,
-                  label: isVrsc ? 'Export Private Key' : 'Export Seed',
-                  color: const Color(0xFF00BFA5),
-                  borderColor: const Color(0xFF00BFA5),
-                  onTap: () => _exportSeed(context, wallet, isVrsc),
-                ),
+              // Export seed — Lightning exports the nano keychain mnemonic
+              _ActionButton(
+                icon: Icons.key_rounded,
+                label: isVrsc ? 'Export Private Key' : 'Export Seed',
+                color: const Color(0xFF00BFA5),
+                borderColor: const Color(0xFF00BFA5),
+                onTap: () => _exportSeed(context, wallet, isVrsc),
+              ),
 
               const SizedBox(height: 8),
 
@@ -148,7 +155,13 @@ class CoinDetailScreen extends StatelessWidget {
   }
 
   Future<void> _exportSeed(BuildContext context, WalletProvider wallet, bool isVrsc) async {
-    final mnemonic = await wallet.exportSeed(ticker);
+    final String? mnemonic;
+    if (ticker == 'SATS') {
+      mnemonic = await wallet.lightningService.getLndSeed();
+    } else {
+      mnemonic = await wallet.exportSeed(ticker);
+    }
+
     if (!context.mounted) return;
 
     if (mnemonic == null) {
@@ -157,6 +170,8 @@ class CoinDetailScreen extends StatelessWidget {
       );
       return;
     }
+
+    final String mnemonicValue = mnemonic;
 
     showModalBottomSheet(
       context: context,
@@ -174,9 +189,9 @@ class CoinDetailScreen extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Your Seed Phrase',
-              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+            Text(
+              ticker == 'SATS' ? 'Lightning Seed Phrase (aezeed)' : 'Your Seed Phrase',
+              style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             Text(
@@ -193,7 +208,7 @@ class CoinDetailScreen extends StatelessWidget {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Text(
-                mnemonic,
+                mnemonicValue,
                 style: const TextStyle(
                   color: Color(0xFF69FFDA),
                   fontSize: 13,
@@ -205,7 +220,7 @@ class CoinDetailScreen extends StatelessWidget {
             const SizedBox(height: 16),
             ElevatedButton.icon(
               onPressed: () {
-                Clipboard.setData(ClipboardData(text: mnemonic));
+                Clipboard.setData(ClipboardData(text: mnemonicValue));
                 ScaffoldMessenger.of(ctx).showSnackBar(
                   const SnackBar(content: Text('Seed copied'), backgroundColor: Color(0xFF00BFA5)),
                 );
@@ -231,7 +246,6 @@ class CoinDetailScreen extends StatelessWidget {
   }
 
   void _confirmRemove(BuildContext context, WalletProvider wallet, bool hasSeed) {
-    // Find if any other coin shares this keychain
     final cs = wallet.coinOrNull(ticker);
     if (cs == null) return;
     final keychainSiblings = wallet.orderedCoins

@@ -36,11 +36,6 @@ class SettingsScreen extends StatelessWidget {
                 ),
               ),
               _SettingsTile(
-                icon: Icons.key_rounded,
-                label: 'View / Backup Seed Phrase',
-                onTap: () => _showMnemonic(context, wallet),
-              ),
-              _SettingsTile(
                 icon: Icons.palette_outlined,
                 label: 'Nanswap Art username',
                 subtitle: wallet.nanswapArtUsername?.isNotEmpty == true
@@ -228,9 +223,10 @@ class SettingsScreen extends StatelessWidget {
   }
 
   void _showMnemonic(BuildContext context, WalletProvider wallet) async {
-    // Build list of coins that have an exportable seed (exclude Lightning)
+    // Build list of coins that have an exportable seed.
+    // SATS uses the nano keychain mnemonic; TSATS excluded entirely.
     final exportableCoins = wallet.orderedCoins
-        .where((cs) => cs.adapter.ticker != 'SATS' && cs.adapter.ticker != 'TSATS')
+        .where((cs) => cs.adapter.ticker != 'TSATS')
         .toList();
 
     if (exportableCoins.isEmpty) {
@@ -276,7 +272,14 @@ class SettingsScreen extends StatelessWidget {
 
     if (chosenTicker == null || !context.mounted) return;
 
-    final seed = await wallet.exportSeed(chosenTicker);
+    // SATS has no WalletService — use the nano keychain mnemonic instead.
+    final String? seed;
+    if (chosenTicker == 'SATS') {
+      seed = await wallet.getMnemonic();
+    } else {
+      seed = await wallet.exportSeed(chosenTicker);
+    }
+
     if (!context.mounted) return;
 
     if (seed == null || seed.isEmpty) {
@@ -286,7 +289,12 @@ class SettingsScreen extends StatelessWidget {
       return;
     }
 
-    final words = seed.split(' ');
+    final String seedValue = seed;
+    final words = seedValue.split(' ');
+    final displayName = chosenTicker == 'SATS'
+        ? 'Lightning (nano keychain)'
+        : wallet.coin(chosenTicker).adapter.coinName;
+
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF16213E),
@@ -301,7 +309,7 @@ class SettingsScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '${wallet.coin(chosenTicker!).adapter.coinName} Seed Phrase',
+              '$displayName Seed Phrase',
               style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
@@ -320,7 +328,7 @@ class SettingsScreen extends StatelessWidget {
               child: words.length == 1
                   // Single token (hex key) — show as plain text
                   ? SelectableText(
-                      seed,
+                      seedValue,
                       style: const TextStyle(color: Color(0xFF69FFDA), fontSize: 13, fontFamily: 'monospace'),
                     )
                   // Mnemonic words — show as chips
@@ -346,7 +354,7 @@ class SettingsScreen extends StatelessWidget {
             const SizedBox(height: 16),
             ElevatedButton.icon(
               onPressed: () {
-                Clipboard.setData(ClipboardData(text: seed));
+                Clipboard.setData(ClipboardData(text: seedValue));
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text('Seed phrase copied to clipboard')),
                 );

@@ -12,8 +12,6 @@ import '../models/transaction.dart';
 import 'lnd_auth_service.dart';
 
 class LightningService {
-  // 'signet' or 'mainnet' — kept for named constructor compatibility.
-  // The proxy handles both nodes; we pass the network as a query param.
   final String network;
 
   LightningService.signet() : network = 'signet';
@@ -104,6 +102,18 @@ class LightningService {
     return await _get('/info');
   }
 
+  // ── Seed (debug) ────────────────────────────────────────────────────────────
+
+  Future<String?> getLndSeed() async {
+    try {
+      final data = await _get('/seed');
+      return data['seed'] as String?;
+    } catch (e) {
+      debugPrint('getLndSeed error: $e');
+      return null;
+    }
+  }
+
   // ── Invoice history ─────────────────────────────────────────────────────────
 
   Future<List<NanoTransaction>> getInvoiceHistory({int maxInvoices = 50}) async {
@@ -158,7 +168,6 @@ class LightningService {
 
   // ── Poll invoice ────────────────────────────────────────────────────────────
 
-  /// [rHashHex] is the payment hash as lowercase hex.
   Future<bool> isInvoicePaid(String rHashHex) async {
     final data = await _get('/invoice/$rHashHex');
     return data['settled'] == true;
@@ -174,7 +183,6 @@ class LightningService {
   // ── Send payment ────────────────────────────────────────────────────────────
 
   Future<String> sendPayment(String bolt11Invoice) async {
-    // Pre-flight: check spendable balance
     final amountSats = await decodeInvoice(bolt11Invoice);
     if (amountSats > 0) {
       final spendable = await getSpendableSats();
