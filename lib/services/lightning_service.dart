@@ -7,17 +7,22 @@
 
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import '../models/transaction.dart';
 import 'lnd_auth_service.dart';
 
 class LightningService {
+  // 'signet' or 'mainnet' — kept for named constructor compatibility.
+  // The proxy handles both nodes; we pass the network as a query param.
   final String network;
 
   LightningService.signet() : network = 'signet';
   LightningService.mainnet() : network = 'mainnet';
 
   static const String _baseUrl = 'https://meldrino.com/lnd-api';
+  static const String _seedKey = 'lnd_seed_phrase';
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
 
   bool _running = false;
   bool get isRunning => _running;
@@ -37,6 +42,30 @@ class LightningService {
   }
 
   Future<void> sync() async {}
+
+  // ── Seed storage ────────────────────────────────────────────────────────────
+
+  /// Save the 24-word Lightning seed phrase to secure storage.
+  Future<void> saveSeed(String words) async {
+    await _storage.write(key: _seedKey, value: words.trim());
+  }
+
+  /// Retrieve the 24-word Lightning seed phrase from secure storage.
+  /// Returns null if not yet saved.
+  Future<String?> getSeed() async {
+    return await _storage.read(key: _seedKey);
+  }
+
+  /// Returns true if a seed phrase has been saved.
+  Future<bool> hasSeed() async {
+    final s = await _storage.read(key: _seedKey);
+    return s != null && s.isNotEmpty;
+  }
+
+  /// Delete the stored seed phrase.
+  Future<void> deleteSeed() async {
+    await _storage.delete(key: _seedKey);
+  }
 
   // ── HTTP helpers ────────────────────────────────────────────────────────────
 
@@ -100,18 +129,6 @@ class LightningService {
 
   Future<Map<String, dynamic>> getNodeInfo() async {
     return await _get('/info');
-  }
-
-  // ── Seed (debug) ────────────────────────────────────────────────────────────
-
-  Future<String?> getLndSeed() async {
-    try {
-      final data = await _get('/seed');
-      return data['seed'] as String?;
-    } catch (e) {
-      debugPrint('getLndSeed error: $e');
-      return null;
-    }
   }
 
   // ── Invoice history ─────────────────────────────────────────────────────────

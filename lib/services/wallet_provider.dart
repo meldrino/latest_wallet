@@ -348,12 +348,25 @@ class WalletProvider extends ChangeNotifier {
   /// Export the seed for a given coin's keychain.
   /// Returns the 24-word mnemonic, or hex seed if mnemonic is unavailable.
   Future<String?> exportSeed(String ticker) async {
+    if (ticker == 'SATS') {
+      return await _satsService.getSeed();
+    }
     if (ticker == 'VRSC') {
       return await VrscService().getMnemonic();
     }
     final cs = _coins[ticker];
     if (cs?.service == null) return null;
     return await cs!.service!.getMnemonic();
+  }
+
+  /// Save the 24-word Lightning seed phrase to secure storage.
+  Future<void> saveLightningSeed(String words) async {
+    await _satsService.saveSeed(words);
+  }
+
+  /// Retrieve the 24-word Lightning seed phrase from secure storage.
+  Future<String?> getLightningSeed() async {
+    return await _satsService.getSeed();
   }
 
   // ---------------------------------------------------------------------------
